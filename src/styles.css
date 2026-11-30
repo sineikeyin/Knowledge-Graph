@@ -1018,3 +1018,45 @@ pre.snapshot {font-size:11px;line-height:1.8;background:#f7f9fc;border:1px solid
 .workspace-typography .citation-ref {min-width:22px;height:20px;}
 .workspace-typography .integration-chain-step {grid-template-columns:26px minmax(0,1fr);}
 .workspace-typography .integration-chain-step>span {width:24px;height:24px;}
+
+/* 混合检索分析场景：固定展示在页面上方，当前场景高亮 */
+.scenario-switcher {margin-bottom:16px;overflow:hidden;}
+.scenario-switcher .panel-heading {min-height:48px;border-bottom:1px solid #eef2f7;}
+.scenario-switch-grid {display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:16px 17px 17px;}
+.scenario-switch-card {display:flex;align-items:center;gap:13px;text-align:left;border:1px solid #dfe8f5;background:#fbfdff;border-radius:8px;padding:15px 16px;cursor:pointer;transition:border-color .15s,box-shadow .15s,background .15s;}
+.scenario-switch-card:hover {border-color:#aec6ec;background:#f6faff;}
+.scenario-switch-card.active {border-color:#5d89d6;background:linear-gradient(135deg,#eef5ff,#fbfdff);box-shadow:0 0 0 3px rgba(93,137,214,.12);}
+.scenario-switch-icon {width:42px;height:42px;border-radius:10px;display:grid;place-items:center;background:#eaf2ff;color:#628bd0;flex-shrink:0;}
+.scenario-switch-icon.teal {background:#e9f6f1;color:#6eaa95;}
+.scenario-switch-copy {flex:1;min-width:0;}
+.scenario-switch-copy strong {display:block;font-size:14px;font-weight:600;color:#3f597c;}
+.scenario-switch-copy small {display:block;font-size:11px;line-height:1.7;color:#93a2b6;margin-top:4px;}
+.scenario-switch-state {font-size:10px;padding:3px 7px;border-radius:4px;background:#f1f5fb;color:#93a5bd;white-space:nowrap;}
+.scenario-switch-card.active .scenario-switch-state {background:#e4efff;color:#4f7dc8;}
+.analysis-fields.three-up {grid-template-columns:1fr 1fr 1fr;}
+.inline-rule-form {display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;padding:12px 0 0;margin-top:10px;border-top:1px dashed #e7edf6;font-size:var(--workspace-font-body);color:#8294ac;}
+.inline-rule-form>label {display:flex;flex-direction:column;gap:6px;font-size:var(--workspace-font-meta);color:#8b9bb0;}
+.inline-rule-form>label>input[type="number"] {width:110px;height:32px;}
+.inline-rule-form>small {flex-basis:100%;font-size:var(--workspace-font-meta);color:#a3b0c3;line-height:1.7;}
+.inline-rule-form .checkbox-label {flex-direction:row;align-items:center;gap:6px;padding-bottom:7px;}
+.rule-settings>label {display:flex;flex-direction:column;gap:8px;}
+.rule-settings>label.checkbox-label {flex-direction:row;align-items:center;}
+.rule-settings>label>input[type="number"] {width:100%;height:34px;}
+@media (max-width:900px){.scenario-switch-grid {grid-template-columns:1fr;}}
+@media (max-width:700px){.analysis-fields.three-up {grid-template-columns:1fr 1fr;}.scenario-switch-card {padding:12px;}.scenario-switch-copy strong {font-size:13px;}}
+
+/* 检索页与规则推理页的分工提示 */
+.retrieval-next-step {display:flex;align-items:center;justify-content:space-between;gap:20px;padding:18px;margin-top:16px;background:linear-gradient(110deg,#f7faff,#fff);}
+.retrieval-next-copy {display:flex;gap:12px;align-items:flex-start;color:#6f86a6;}
+.retrieval-next-copy>.icon {color:#6f93d3;margin-top:2px;flex-shrink:0;}
+.retrieval-next-copy strong {display:block;font-size:var(--workspace-font-body);font-weight:600;color:#526b8d;}
+.retrieval-next-copy p {font-size:var(--workspace-font-body);line-height:1.8;margin-top:5px;color:#8a9bb2;}
+.reasoning-context {display:flex;align-items:center;justify-content:space-between;gap:20px;padding:16px 18px;margin-bottom:16px;}
+.reasoning-context-copy {display:flex;gap:12px;align-items:flex-start;}
+.reasoning-context-icon {width:38px;height:38px;border-radius:9px;background:#eef4ff;color:#6892d4;display:grid;place-items:center;flex-shrink:0;}
+.reasoning-context-copy strong {display:block;font-size:var(--workspace-font-body);font-weight:600;color:#526b8d;}
+.reasoning-context-copy p {font-size:var(--workspace-font-body);line-height:1.8;margin-top:5px;color:#8a9bb2;}
+.reasoning-context-actions {display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end;}
+.judgement-toolbar .panel-heading {border-bottom:1px solid #eef2f7;}
+.retrieval-scope .rule-detail {padding-top:12px;}
+@media (max-width:900px){.reasoning-context,.retrieval-next-step {flex-direction:column;align-items:stretch;}.reasoning-context-actions {justify-content:flex-start;}}

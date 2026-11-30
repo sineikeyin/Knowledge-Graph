@@ -102,7 +102,7 @@ export async function createApp({root,dataFile,sessionTtl=30*60*1000,labelBackup
         if(entity==='users')for(const [key,value]of sessions)if(value.userId===result.id&&(!state.db.users.find(u=>u.id===result.id)?.enabled||newHash))sessions.delete(key);
         send(200,result);return;
       }
-      const businessMatch=pathname.match(/^\/api\/business\/(import|run|rule-edit|export|joint-run|joint-export|neighbors|neighbor-run|neighbor-review)$/);
+      const businessMatch=pathname.match(/^\/api\/business\/(import|run|rule-edit|neighbor-rule-edit|export|joint-run|joint-export|neighbors|neighbor-run|neighbor-review)$/);
       if(businessMatch&&req.method==='POST'){const result=await commit(()=>business(state.db,user,businessMatch[1],body,{requestId}));send(200,result);return;}
       fault('接口不存在。',404);
     }catch(error){const status=error.status||(error.code==='ENOENT'?404:500);if(status===403&&req.url?.startsWith('/api/')){try{await commit(()=>auditEvent(state.db,auditUser,'拒绝访问',req.url,{},{requestId,result:'拒绝'}));}catch{}}

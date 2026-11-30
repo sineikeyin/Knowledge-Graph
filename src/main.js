@@ -19,8 +19,8 @@ const state = {
   projectId: '',
   wellId: saved.wellId || 'w1', selectedType: saved.selectedType || 'well',
   expanded: new Set([saved.wellId || 'w1']), treeFilter: '', homeTab:'overview',
-  sampleId:'triggered', scenario:'strata', activeResult:null, activeJoint:null, jointLoading:false, jointMode:'local', formDirty:false,
-  neighborRadius:3, neighborFocus:'', neighborCandidates:null, neighborSelectedId:'', neighborRule:null,
+  sampleId:'triggered', scenario:'strata', activeResult:null, activeJoint:null, jointLoading:false, jointMode:'local', formDirty:false, referenceWellId:'',
+  neighborRadius:3, neighborFocus:'', neighborTargetLayer:'', neighborCandidates:null, neighborSelectedId:'', neighborRule:null,
   reasoningView:'rules', regressionTab:'cases', regressionData:null, regressionCaseId:'', regressionIssueId:'',
   integrationData:null, integrationLoading:false, integrationError:'', integrationTab:'api', integrationEndpointId:'graph-entities', integrationToolId:'push_recommendation',
   operationsData:null, operationsLoading:false, operationsError:'', operationsTab:'overview', opLogCategory:'all', opLogStatus:'all', opLogQuery:'',
@@ -39,7 +39,32 @@ const currentProject = () => projects.find(p => p.id === state.projectId)||{id:'
 const projectWells = () => wells.filter(w => currentProject().wells.includes(w.id));
 if (!currentProject().wells.includes(state.wellId)) state.wellId=projectWells()[0]?.id||'';
 const currentWell = () => wells.find(w => w.id === state.wellId)||{id:'',name:'未选择井',short:'—',layer:'受限或未提供',depth:'受限或未提供',source:'受限或未提供',version:'—'};
-const referenceWell = () => projectWells().find(w => w.id===state.graphReferenceWellId&&w.id!==state.wellId) || projectWells().find(w => w.id !== state.wellId) || currentWell();
+const referenceWell = () => projectWells().find(w => w.id===state.referenceWellId&&w.id!==state.wellId) || projectWells().find(w => w.id===state.graphReferenceWellId&&w.id!==state.wellId) || projectWells().find(w => w.id !== state.wellId) || currentWell();
+function ensureReferenceWell() {
+  const candidates = projectWells().filter(w => w.id !== state.wellId);
+  if (!candidates.some(w => w.id === state.referenceWellId)) state.referenceWellId = candidates[0]?.id || '';
+}
+function wellOptionsHtml(selectedId, excludeId) {
+  return projectWells().filter(w => w.id !== excludeId).map(w => '<option value="' + w.id + '" ' + (w.id === selectedId ? 'selected' : '') + '>' + escape(w.name) + '</option>').join('');
+}
+function referenceWellFieldHtml(selectedId, excludeId) {
+  const options = wellOptionsHtml(selectedId, excludeId);
+  return '<label>参考井<select id="reference-well"' + (options ? '' : ' disabled') + '>' + options + '</select></label>';
+}
+function retrievalScenarioSwitcherHtml() {
+  const items = [
+    {id:'strata', title:'地层对比', desc:'比较目标井与参考井的已知层位、厚度差和引用证据。', icon:'layers', tone:'teal'},
+    {id:'neighbor', title:'邻井推荐', desc:'按目标层位和搜索半径筛选候选邻井，供规则与推理使用。', icon:'well', tone:'blue'},
+  ];
+  const cards = items.map(item => {
+    const active = state.scenario === item.id;
+    return '<button type="button" class="scenario-switch-card ' + (active ? 'active' : '') + '" data-action="scenario" data-scenario="' + item.id + '" aria-pressed="' + active + '">'
+      + '<span class="scenario-switch-icon ' + item.tone + '">' + icon(item.icon,22) + '</span>'
+      + '<span class="scenario-switch-copy"><strong>' + item.title + '</strong><small>' + item.desc + '</small></span>'
+      + '<span class="scenario-switch-state">' + (active ? '当前场景' : '切换') + '</span></button>';
+  }).join('');
+  return '<section class="panel scenario-switcher" aria-label="混合检索分析场景"><div class="panel-heading"><h2>' + icon('layers',18) + '混合检索分析场景</h2><span class="subtle">先选择场景，再检索资料；规则判定与联合分析在“规则与推理”中完成</span></div><div class="scenario-switch-grid">' + cards + '</div></section>';
+}
 const route = () => (location.hash.match(/^#\/([a-z]+)/)?.[1] || 'home');
 function persist() {} // 数据通过鉴权接口保存，不共享浏览器业务缓存。
 function toast(message) {const target=$('#toast');target.textContent=message;target.classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>target.classList.remove('show'),4200);}
@@ -62,6 +87,7 @@ function render({preserveScroll=false}={}) {
   const scrollState=preserveScroll?{mainTop:$('#main-content')?.scrollTop||0,mainLeft:$('#main-content')?.scrollLeft||0,windowTop:window.scrollY,windowLeft:window.scrollX}:null;
   if(authLoading){$('#app').innerHTML='<main class="empty-state" id="main-content"><h2>正在恢复登录会话…</h2></main>';return;}
   if(!currentUser){$('#app').innerHTML=loginHtml(loginNotice);return;}
+  ensureReferenceWell();
   const page=route()==='login'?'home':route();
   $('#app').innerHTML=`
   <header class="app-header">
@@ -130,14 +156,15 @@ function homeHtml() {
   return heading('首页','项目工作台','连接专业资料与知识证据，让每一次辅助分析都有据可查。',`<button class="button primary" data-action="import">${icon('upload',15)}导入资料</button>`)+`
   <div class="workspace-tabs" role="tablist" aria-label="首页内容">${[['overview','数据总览'],['assets','资料目录'],['relations','知识关联'],['history','运行记录']].map(([id,name])=>`<button role="tab" aria-selected="${state.homeTab===id}" class="${state.homeTab===id?'active':''}" data-action="home-tab" data-tab="${id}">${name}</button>`).join('')}<button class="refresh-button" data-action="refresh">${icon('refresh',14)}刷新</button></div>
   ${state.homeTab==='assets'?assetTable():state.homeTab==='relations'?`<section class="panel graph-full"><div class="panel-heading"><h2>当前井知识关联</h2>${badge('五类对象','blue')}</div>${graphHtml()}${graphLegend()}</section>`:state.homeTab==='history'?historyHtml():`
+  <section class="panel scenario-panel"><div class="panel-heading"><h2>${icon('layers',18)}混合检索分析场景</h2><span class="subtle">从检索结果发起分析，保留事实、规则与证据</span></div><div class="scenario-grid"><button class="scenario-card" data-action="scenario" data-scenario="neighbor"><span class="scenario-icon">${icon('well',24)}</span><span><strong>邻井推荐</strong><small>筛选候选井，查看匹配依据与差异</small></span>${icon('arrow',18)}</button><button class="scenario-card" data-action="scenario" data-scenario="strata"><span class="scenario-icon teal">${icon('layers',24)}</span><span><strong>地层对比</strong><small>比较已知层位，核查厚度差与证据</small></span>${icon('arrow',18)}</button></div></section>
   <div class="metric-grid">${[
     ['folder','资料资产',assets.length,'按井组织的专业资料','data','blue'],
     ['graph','知识实体',count+assets.length,'井与五类知识对象','graph','indigo'],
     ['rule','待校核事项',initialTasks.filter(t=>currentProject().wells.includes(t.wellId)).length,'候选知识与结果核查','construction','amber'],
     ['clock','已保存判定',state.runs.filter(r=>r.projectId===state.projectId).length,'本地规则运行记录','operations','teal'],
   ].map(([glyph,label,value,detail,page,tone])=>`<button class="metric-card" data-route="${page}"><span class="metric-icon ${tone}">${icon(glyph,21)}</span><span class="metric-copy"><span>${label}</span><strong>${value}<small>项</small></strong><small>${detail}</small></span>${icon('chevron',14)}</button>`).join('')}</div>
-  <div class="home-columns"><section class="panel knowledge-panel"><div class="panel-heading"><h2>${icon('graph',18)}知识关联概览</h2><button class="text-button" data-route="graph">查看图谱 ${icon('arrow',14)}</button></div><div class="panel-subtitle">${currentWell().short} · ${escape(currentWell().layer??'受限或未提供')} <span>点击节点查看对象属性</span></div>${graphHtml()}${graphLegend()}</section><section class="panel tasks-panel"><div class="panel-heading"><h2>${icon('rule',18)}我的待办</h2><span class="count-label">${initialTasks.filter(t=>currentProject().wells.includes(t.wellId)).length} 项</span></div><div class="task-list">${taskList()}</div><div class="task-bottom">${icon('info',14)}校核意见与结果版本一并留存</div><div class="panel-heading recent-heading"><h2>${icon('clock',16)}最近规则判定</h2><button class="text-button" data-route="operations">全部记录</button></div>${state.runs.length?state.runs.filter(r=>r.projectId===state.projectId).slice(0,2).map(run=>`<button class="recent-run" data-action="run-detail" data-run="${escape(run.id)}"><span>${escape(run.result.title)}</span><small>${escape(run.time)}</small>${icon('chevron',13)}</button>`).join('')||'<div class="compact-empty">当前项目暂无判定记录</div>':`<div class="compact-empty">暂无运行记录<button class="text-button" data-route="retrieval">${permitted('run')?'运行第一次规则判定':'查看检索页面'} ${icon('arrow',13)}</button></div>`}</section></div>
-  <section class="panel scenario-panel"><div class="panel-heading"><h2>${icon('layers',18)}典型场景</h2><span class="subtle">从检索结果发起分析，保留事实、规则与证据</span></div><div class="scenario-grid"><button class="scenario-card" data-action="scenario" data-scenario="neighbor"><span class="scenario-icon">${icon('well',24)}</span><span><strong>邻井推荐</strong><small>筛选候选井，查看匹配依据与差异</small></span>${icon('arrow',18)}</button><button class="scenario-card" data-action="scenario" data-scenario="strata"><span class="scenario-icon teal">${icon('layers',24)}</span><span><strong>地层对比</strong><small>比较已知层位，核查厚度差与证据</small></span>${icon('arrow',18)}</button></div></section>
+  <div class="home-columns"><section class="panel knowledge-panel"><div class="panel-heading"><h2>${icon('graph',18)}知识关联概览</h2><button class="text-button" data-route="graph">查看图谱 ${icon('arrow',14)}</button></div><div class="panel-subtitle">${currentWell().short} · ${escape(currentWell().layer??'受限或未提供')} <span>点击节点查看对象属性</span></div>${graphHtml()}${graphLegend()}</section><section class="panel tasks-panel"><div class="panel-heading"><h2>${icon('rule',18)}我的待办</h2><span class="count-label">${initialTasks.filter(t=>currentProject().wells.includes(t.wellId)).length} 项</span></div><div class="task-list">${taskList()}</div><div class="task-bottom">${icon('info',14)}校核意见与结果版本一并留存</div><div class="panel-heading recent-heading"><h2>${icon('clock',16)}最近规则判定</h2><button class="text-button" data-route="operations">全部记录</button></div>${state.runs.length?state.runs.filter(r=>r.projectId===state.projectId).slice(0,2).map(run=>`<button class="recent-run" data-action="run-detail" data-run="${escape(run.id)}"><span>${escape(run.result.title)}</span><small>${escape(run.time)}</small>${icon('chevron',13)}</button>`).join('')||'<div class="compact-empty">当前项目暂无判定记录</div>':`<div class="compact-empty">暂无运行记录<button class="text-button" data-route="reasoning">${permitted('run')?'前往规则与推理':'查看规则与推理'} ${icon('arrow',13)}</button></div>`}</section></div>
+  
   ${assetTable(4)}`}`;
 }
 function taskList() {return initialTasks.filter(t=>currentProject().wells.includes(t.wellId)).map(task=>`<button class="task-row" data-route="${task.route}"><span class="task-bullet ${task.tone}">${icon(task.route==='retrieval'?'rule':'file',17)}</span><span class="task-copy"><strong>${task.name}</strong><small>${wells.find(w=>w.id===task.wellId)?.short} · ${task.type}</small></span>${badge(task.state,task.tone)}</button>`).join('')||'<div class="compact-empty">当前项目暂无待办</div>';}
@@ -170,15 +197,66 @@ function jointEntryHtml() {
   return `<section class="panel joint-panel"><div><h2>${icon('graph',18)}图谱与大模型联合分析 <span class="badge neutral">A10 / T4</span></h2><p>${escape(hint)}</p></div><div class="joint-panel-actions"><label class="joint-mode-control">分析模式<select id="joint-mode"><option value="local" ${demo?'':'selected'}>本地证据归纳</option><option value="demo-llm" ${demo?'selected':''}>大模型示例</option></select></label>${badge(demo?'大模型示例':'本地证据归纳模式',demo?'blue':'amber')}<button class="button" data-action="joint-analysis" ${!state.activeResult||state.formDirty?'disabled':''}>${icon('play',15)}${demo?'生成大模型示例':'生成联合分析'}</button></div></section>
   <div id="joint-result">${state.activeJoint?jointResultHtml(state.activeJoint):jointEmptyHtml()}</div>`;
 }
-function strataRetrievalHtml() {
-  const sample=demoCases.find(c=>c.id===state.sampleId);const target=currentWell();const ref=referenceWell();
-  return heading('混合检索','检索与规则判定','查到哪些资料、为什么选这条规则、各项条件如何判断，在同一面板中逐项核查。',`<button class="button" data-route="reasoning">${icon('rule',15)}规则库与运行记录</button>`)+`
-  ${graphUI.retrievalHtml()}<div class="notice demo-note">${icon('info',16)}当前使用示例资料与规则。厚度差阈值 ${escape(state.rule.threshold)} m 为示例值，正式规则需经专家确认。</div>
-  <section class="panel analysis-context"><div class="panel-heading"><h2><span class="section-index">01</span>选择分析对象</h2>${badge('规则判定','blue')}</div><div class="analysis-fields"><label>目标井<select id="analysis-well">${projectWells().map(w=>`<option value="${w.id}" ${w.id===state.wellId?'selected':''}>${w.name}</option>`).join('')}</select></label><label>参考井<input value="${ref.name}" readonly></label><label>分析场景<select id="scenario-select"><option value="strata" ${state.scenario==='strata'?'selected':''}>地层对比</option><option value="neighbor" ${state.scenario==='neighbor'?'selected':''}>邻井推荐</option></select></label><label>井段 / 层位<input value="${escape(target.layer??'字段受限')} · ${escape(target.depth??'字段受限')}" readonly></label></div><div class="sample-controls"><label for="sample-select">样例数据</label><select id="sample-select">${demoCases.map(c=>`<option value="${c.id}" ${c.id===state.sampleId?'selected':''}>${c.name}</option>`).join('')}</select><button class="button primary" id="run-rule" data-action="run-rule">${icon('play',15)}运行规则判定</button><span class="subtle">T3：检索 → 规则关联 → 确定性判断</span></div></section>
-  <div class="analysis-grid"><section class="panel retrieved-panel"><div class="panel-heading"><h2><span class="section-index">02</span>检索到的资料</h2>${badge('A07','neutral')}</div>${[target,ref].filter((w,i,list)=>list.findIndex(x=>x.id===w.id)===i).map(w=>{const asset=authorizedAssets.find(a=>a.wellId===w.id&&a.objectType==='stratum');return asset?`<div class="source-card"><div class="source-icon">${icon('file',19)}</div><div><strong>${escape(w.short)} 分层记录</strong><small>${escape(w.layer??'字段受限')} · ${escape(w.depth??'字段受限')} · MD / m</small><p>${escape(asset.source??'来源字段受限')}</p><button class="text-button" data-action="evidence" data-evidence="${w.id===target.id?'target':'reference'}">查看原始记录</button></div></div>`:`<div class="admin-note">${escape(w.short)} 分层证据不可访问。</div>`;}).join('')}<div class="evidence-footnote">${icon('link',14)}井 → 井段 → 地层 → 分层记录；资料版本 ${target.version}</div></section>
-  <section class="panel selected-rule"><div class="panel-heading"><h2><span class="section-index">03</span>系统选择的规则</h2>${badge('A08','neutral')}</div>${!sample.aligned||state.scenario!=='strata'||!state.rule.enabled?`<div class="rule-empty">${icon('info',24)}<strong>无适用规则</strong><p>${!state.rule.enabled?'示例规则已停用。':state.scenario!=='strata'?'当前厚度差规则仅适用于地层对比；邻井推荐规则待专家提供。':'尚未确认两井层位对应，本规则不适用。'}</p></div>`:`<div class="rule-detail"><div class="rule-name"><strong>${escape(state.rule.name)}</strong>${badge(sample.conflict?'存在冲突':'适用',sample.conflict?'amber':'teal')}</div><div class="rule-code mono">${state.rule.id} · ${escape(state.rule.version)}</div><p>${escape(state.rule.description)}</p><dl><div><dt>选用理由</dt><dd>已选择地层对比；样例数据标记层位已确认对应。</dd></div><div><dt>判定条件</dt><dd>两井厚度差绝对值 &gt; ${escape(state.rule.threshold)} m</dd></div><div><dt>规则来源</dt><dd>${escape(state.rule.source)}</dd></div></dl>${sample.conflict?'<div class="inline-warning">样例模拟同一工况存在相反规则结论，需人工处理。</div>':''}</div>`}</section></div>
-  <section class="panel judgement-panel"><div class="panel-heading"><h2><span class="section-index">04</span>逐项判定与最终结论</h2>${badge('A09','neutral')}</div><div class="measurement-row"><label>目标井厚度 <span>m</span><input id="target-thickness" type="number" min="0" step="0.1" value="${permitted('run')?(sample.target??''):''}" placeholder="${permitted('run')?'缺失':'无判定权限或字段受限'}" ${permitted('run')?'':'disabled'}></label><label>参考井厚度 <span>m</span><input id="reference-thickness" type="number" min="0" step="0.1" value="${permitted('run')?(sample.reference??''):''}" placeholder="${permitted('run')?'缺失':'无判定权限或字段受限'}" ${permitted('run')?'':'disabled'}></label><div class="measurement-basis"><span>本次实测输入</span><strong id="measurement-origin">样例数据 · ${sample.sameBasis?'同一基准':'基准未统一'}</strong><small>输入值和来源会保存在运行快照中</small></div></div><div id="judgement-result">${state.activeResult?resultHtml(state.activeResult):'<div class="judgement-empty">'+icon('rule',28)+'<strong>等待运行规则判定</strong><p>上方查看资料和适用规则，点击“运行规则判定”后查看计算过程、结论与证据。</p></div>'}</div></section>
+function strataRuleFormHtml(rule, className = "inline-rule-form", prefix = "") {
+  if (!permitted("rule-edit")) return "";
+  return '<form id="rule-form' + prefix + '" class="' + className + '"><label>厚度差阈值（m）<input id="rule-threshold' + prefix + '" type="number" min="0.000001" step="any" value="' + escape(rule.threshold ?? '') + '" required></label><label class="checkbox-label"><input id="rule-enabled' + prefix + '" type="checkbox" ' + (rule.enabled ? 'checked' : '') + '>启用规则</label><button class="button primary" type="submit">保存阈值</button><small>保存后生成新规则版本，下一次判定立即使用。</small></form>';
+}
+function neighborRuleFormHtml(rule, className = "inline-rule-form", prefix = "") {
+  if (!permitted("rule-edit")) return "";
+  return '<form id="neighbor-rule-form' + prefix + '" class="' + className + '"><label>厚度差阈值（m）<input id="neighbor-rule-threshold' + prefix + '" type="number" min="0.000001" step="any" value="' + escape(rule.maxThicknessDifference ?? '') + '" required></label><label class="checkbox-label"><input id="neighbor-rule-enabled' + prefix + '" type="checkbox" ' + (rule.enabled !== false ? 'checked' : '') + '>启用规则</label><button class="button primary" type="submit">保存阈值</button><small>保存后生成新规则版本，下一次邻井判定使用新阈值。</small></form>';
+}
+function retrievalNextStepHtml(detail) {
+  return `<section class="panel retrieval-next-step"><div class="retrieval-next-copy">${icon("rule",21)}<div><strong>检索完成，下一步进入规则与推理</strong><p>${escape(detail)}</p></div></div><button class="button primary" data-route="reasoning">${icon("arrow",15)}前往规则与推理</button></section>`;
+}
+function reasoningContextHtml() {
+  const target = currentWell();
+  if (state.scenario === "neighbor") {
+    const selected = state.neighborCandidates?.candidates?.find(candidate => candidate.wellId === state.neighborSelectedId) || null;
+    const layer = state.neighborTargetLayer || target.layer || "字段受限";
+    const candidateLabel = selected ? " · 候选井 " + escape(selected.short) : " · 尚未选择候选井";
+    return `<section class="panel reasoning-context"><div class="reasoning-context-copy"><span class="reasoning-context-icon">${icon("well",20)}</span><div><strong>当前判定对象：邻井推荐</strong><p>目标井 ${escape(target.short)} · 目标层位 ${escape(layer)} · 搜索半径 ${escape(state.neighborRadius)} km${candidateLabel}</p></div></div><div class="reasoning-context-actions">${badge(selected ? "已选择候选井" : "请先检索候选井", selected ? "teal" : "amber")}<button class="text-button" data-route="retrieval">${icon("search",14)}返回混合检索调整</button></div></section>`;
+  }
+  const ref = referenceWell();
+  return `<section class="panel reasoning-context"><div class="reasoning-context-copy"><span class="reasoning-context-icon">${icon("layers",20)}</span><div><strong>当前判定对象：地层对比</strong><p>目标井 ${escape(target.name)}（${escape(target.layer ?? "字段受限")}） / 参考井 ${escape(ref.name)}（${escape(ref.layer ?? "字段受限")}） · 资料版本 ${escape(target.version)} / ${escape(ref.version)}</p></div></div><div class="reasoning-context-actions">${badge("地层对比","blue")}<button class="text-button" data-route="retrieval">${icon("search",14)}返回混合检索调整</button></div></section>`;
+}
+function strataJudgementHtml() {
+  const sample = demoCases.find(c => c.id === state.sampleId);
+  const runnable = permitted("run");
+  return `<section class="panel judgement-toolbar"><div class="panel-heading"><h2><span class="section-index">01</span>选择判定样例并运行</h2>${badge("地层对比","blue")}</div><div class="sample-controls"><label for="sample-select">样例数据</label><select id="sample-select">${demoCases.map(c => `<option value="${c.id}" ${c.id === state.sampleId ? "selected" : ""}>${c.name}</option>`).join("")}</select><button class="button primary" id="run-rule" data-action="run-rule">${icon("play",15)}运行规则判定</button><span class="subtle">T3：检索结果 → 规则关联 → 确定性判断</span></div></section>
+  <section class="panel selected-rule"><div class="panel-heading"><h2><span class="section-index">02</span>系统选择的规则</h2>${badge("A08","neutral")}</div>${!sample.aligned || state.scenario !== "strata" || !state.rule.enabled ? `<div class="rule-empty">${icon("info",24)}<strong>无适用规则</strong><p>${!state.rule.enabled ? "示例规则已停用。" : state.scenario !== "strata" ? "当前厚度差规则仅适用于地层对比。" : "尚未确认两井层位对应，本规则不适用。"}</p></div>` : `<div class="rule-detail"><div class="rule-name"><strong>${escape(state.rule.name)}</strong>${badge(sample.conflict ? "存在冲突" : "适用", sample.conflict ? "amber" : "teal")}</div><div class="rule-code mono">${state.rule.id} · ${escape(state.rule.version)}</div><p>${escape(state.rule.description)}</p><dl><div><dt>选用理由</dt><dd>已选择地层对比；样例数据标记层位已确认对应。</dd></div><div><dt>判定条件</dt><dd>两井厚度差绝对值 &gt; ${escape(state.rule.threshold)} m</dd></div><div><dt>规则来源</dt><dd>${escape(state.rule.source)}</dd></div></dl>${strataRuleFormHtml(state.rule)}${sample.conflict ? `<div class="inline-warning">样例模拟同一工况存在相反规则结论，需人工处理。</div>` : ""}</div>`}</section>
+  <section class="panel judgement-panel"><div class="panel-heading"><h2><span class="section-index">03</span>逐项判定与最终结论</h2>${badge("A09","neutral")}</div><div class="measurement-row"><label>目标井厚度 <span>m</span><input id="target-thickness" type="number" min="0" step="0.1" value="${runnable ? (sample.target ?? "") : ""}" placeholder="${runnable ? "缺失" : "无判定权限或字段受限"}" ${runnable ? "" : "disabled"}></label><label>参考井厚度 <span>m</span><input id="reference-thickness" type="number" min="0" step="0.1" value="${runnable ? (sample.reference ?? "") : ""}" placeholder="${runnable ? "缺失" : "无判定权限或字段受限"}" ${runnable ? "" : "disabled"}></label><div class="measurement-basis"><span>本次实测输入</span><strong id="measurement-origin">样例数据 · ${sample.sameBasis ? "同一基准" : "基准未统一"}</strong><small>输入值和来源会保存在运行快照中</small></div></div><div id="judgement-result">${state.activeResult ? resultHtml(state.activeResult) : `<div class="judgement-empty">${icon("rule",28)}<strong>等待运行规则判定</strong><p>选择样例数据后点击“运行规则判定”，查看计算过程、结论与证据。</p></div>`}</div></section>
   ${jointEntryHtml()}`;
+}
+function neighborJudgementHtml() {
+  const result = state.neighborCandidates;
+  const selected = result?.candidates?.find(candidate => candidate.wellId === state.neighborSelectedId) || null;
+  const rule = result?.rule || state.neighborRule || {};
+  if (!result) {
+    return `<section class="panel judgement-panel"><div class="judgement-empty">${icon("well",28)}<strong>还没有邻井检索结果</strong><p>请先在混合检索中查询候选邻井并选择一口候选井，再回到这里运行判定。</p><button class="button" data-route="retrieval">${icon("search",15)}打开混合检索</button></div></section>`;
+  }
+  if (!selected) {
+    return `<section class="panel judgement-panel"><div class="judgement-empty">${icon("well",28)}<strong>尚未选择候选井</strong><p>请在混合检索的候选列表中选择一口候选井，再回到这里运行判定。</p><button class="button" data-route="retrieval">${icon("search",15)}返回选择候选井</button></div></section>`;
+  }
+  return `<section class="panel selected-rule"><div class="panel-heading"><h2><span class="section-index">01</span>邻井可参考性规则</h2>${badge("A08","neutral")}</div><div class="rule-detail"><div class="rule-name"><strong>${escape(rule.name || "邻井可参考性规则")}</strong>${badge(rule.enabled === false ? "已停用" : "适用", rule.enabled === false ? "amber" : "teal")}</div><div class="rule-code mono">${escape(rule.id || "—")} · ${escape(rule.version || "—")}</div><p>${escape(rule.description || "")}</p><dl><div><dt>选用理由</dt><dd>已选择邻井推荐场景和候选井；规则用于判断层位、距离和厚度差异。</dd></div><div><dt>判定条件</dt><dd>同层位、搜索范围内、厚度资料完整；厚度差不超过 ${escape(rule.maxThicknessDifference ?? "—")} m 时推荐参考。</dd></div><div><dt>规则来源</dt><dd>${escape(rule.source || "—")}</dd></div></dl>${neighborRuleFormHtml(rule)}</div><div class="neighbor-run-row"><button class="button primary" data-action="neighbor-run" ${permitted("run") ? "" : "disabled"}>${icon("play",15)}运行邻井判定</button><span class="subtle">T4：候选事实 → 规则关联 → 确定性判断</span></div></section>
+  <section class="panel judgement-panel"><div class="panel-heading"><h2><span class="section-index">02</span>逐项判定与最终结论</h2>${badge("A09","neutral")}</div><div id="judgement-result">${state.activeResult ? resultHtml(state.activeResult) : `<div class="judgement-empty">${icon("rule",28)}<strong>等待运行邻井判定</strong><p>点击“运行邻井判定”查看逐项条件、结论和证据。</p></div>`}</div></section>
+  ${jointEntryHtml()}
+  ${state.activeJoint ? neighborReviewHtml(state.activeJoint) : ""}`;
+}
+function judgementWorkspaceHtml() {
+  return state.scenario === "neighbor" ? neighborJudgementHtml() : strataJudgementHtml();
+}
+function strataRetrievalHtml() {
+  const target = currentWell();
+  const ref = referenceWell();
+  const evidence = [target, ref].filter((w, i, list) => list.findIndex(x => x.id === w.id) === i).map(w => {
+    const asset = authorizedAssets.find(a => a.wellId === w.id && a.objectType === "stratum");
+    return asset ? `<div class="source-card"><div class="source-icon">${icon("file",19)}</div><div><strong>${escape(w.short)} 分层记录</strong><small>${escape(w.layer ?? "字段受限")} · ${escape(w.depth ?? "字段受限")} · MD / m</small><p>${escape(asset.source ?? "来源字段受限")}</p><button class="text-button" data-action="evidence" data-evidence="${w.id === target.id ? "target" : "reference"}">查看原始记录</button></div></div>` : `<div class="admin-note">${escape(w.short)} 分层证据不可访问。</div>`;
+  }).join("");
+  return heading("混合检索","资料检索","选择目标井与参考井，检索已授权的地层、井段和分层证据。判定与结论请在“规则与推理”中执行。",`<button class="button" data-route="reasoning">${icon("rule",15)}前往规则与推理</button>`)+retrievalScenarioSwitcherHtml()+`
+  ${graphUI.retrievalHtml()}<div class="notice demo-note">${icon("info",16)}本页只负责检索和展示证据，不生成规则判定或结论。</div>
+  <section class="panel analysis-context"><div class="panel-heading"><h2><span class="section-index">01</span>选择检索对象</h2>${badge("地层对比","blue")}</div><div class="analysis-fields three-up"><label>目标井<select id="analysis-well">${projectWells().map(w => `<option value="${w.id}" ${w.id === state.wellId ? "selected" : ""}>${w.name}</option>`).join("")}</select></label>${referenceWellFieldHtml(ref.id,target.id)}<label>井段 / 层位<input value="${escape(target.layer ?? "字段受限")} · ${escape(target.depth ?? "字段受限")}" readonly></label></div></section>
+  <div class="analysis-grid"><section class="panel retrieved-panel"><div class="panel-heading"><h2><span class="section-index">02</span>检索到的资料</h2>${badge("A07","neutral")}</div>${evidence}<div class="evidence-footnote">${icon("link",14)}井 → 井段 → 地层 → 分层记录；资料版本 ${target.version}</div></section><section class="panel retrieval-scope"><div class="panel-heading"><h2>检索范围与版本</h2>${badge("只读","neutral")}</div><div class="rule-detail"><dl><div><dt>目标井</dt><dd>${escape(target.short)} · ${escape(target.layer ?? "字段受限")}</dd></div><div><dt>参考井</dt><dd>${escape(ref.short)} · ${escape(ref.layer ?? "字段受限")}</dd></div><div><dt>井段</dt><dd>${escape(target.depth ?? "字段受限")} / ${escape(ref.depth ?? "字段受限")}</dd></div><div><dt>资料版本</dt><dd>${escape(target.version)} / ${escape(ref.version)}</dd></div></dl><div class="evidence-footnote">${icon("info",14)}混合检索只返回已授权资料，不生成规则结论。</div></div></section></div>
+  ${retrievalNextStepHtml(`已检索 ${target.short} 与 ${ref.short} 的分层记录。下一步在“规则与推理”中选择样例并运行判定。`)}`;
 }
 function resultHtml(run) {
   const r=run.result;const tone=['triggered','conflict','review'].includes(r.status)?'amber':['not_triggered','recommended'].includes(r.status)?'teal':r.status==='error'?'red':'slate';
@@ -237,7 +315,7 @@ function jointEmptyHtml() {
 }
 function jointHistoryHtml() {
   const rows = state.jointRuns.filter(run => run.projectId === state.projectId);
-  return `<section class="panel joint-history-panel"><div class="panel-heading"><h2>${icon('graph',17)}联合分析记录</h2>${badge(`${rows.length} 条`,'neutral')}</div>${rows.length ? `<div class="table-scroll"><table><thead><tr><th>分析编号</th><th>对象</th><th>结论</th><th>分析模式</th><th>时间</th><th>操作</th></tr></thead><tbody>${rows.map(run => `<tr><td class="mono">${escape(run.id)}</td><td>${escape(run.wellName)} / ${escape(run.referenceWellName)}</td><td>${escape(run.result?.conclusion?.title || '—')}</td><td>${badge(run.result?.analysisMode==='demo-llm'||run.result?.provider?.simulated ? '大模型示例' : run.result?.provider?.isModel ? '模型' : '本地模式',run.result?.analysisMode==='demo-llm'||run.result?.provider?.simulated ? 'blue' : run.result?.provider?.isModel ? 'teal' : 'neutral')}</td><td class="nowrap">${escape(run.time)}</td><td><button class="text-button" data-action="joint-detail" data-analysis="${escape(run.id)}">详情</button></td></tr>`).join('')}</tbody></table></div>` : `<div class="empty-state compact"><h3>暂无联合分析记录</h3><p>规则判定完成后，在检索页生成联合分析。</p><button class="button" data-route="retrieval">打开规则判定面板</button></div>`}</section>`;
+  return `<section class="panel joint-history-panel"><div class="panel-heading"><h2>${icon('graph',17)}联合分析记录</h2>${badge(`${rows.length} 条`,'neutral')}</div>${rows.length ? `<div class="table-scroll"><table><thead><tr><th>分析编号</th><th>对象</th><th>结论</th><th>分析模式</th><th>时间</th><th>操作</th></tr></thead><tbody>${rows.map(run => `<tr><td class="mono">${escape(run.id)}</td><td>${escape(run.wellName)} / ${escape(run.referenceWellName)}</td><td>${escape(run.result?.conclusion?.title || '—')}</td><td>${badge(run.result?.analysisMode==='demo-llm'||run.result?.provider?.simulated ? '大模型示例' : run.result?.provider?.isModel ? '模型' : '本地模式',run.result?.analysisMode==='demo-llm'||run.result?.provider?.simulated ? 'blue' : run.result?.provider?.isModel ? 'teal' : 'neutral')}</td><td class="nowrap">${escape(run.time)}</td><td><button class="text-button" data-action="joint-detail" data-analysis="${escape(run.id)}">详情</button></td></tr>`).join('')}</tbody></table></div>` : `<div class="empty-state compact"><h3>暂无联合分析记录</h3><p>规则判定完成后，在规则与推理中生成联合分析。</p><button class="button" data-route="reasoning">前往规则与推理</button></div>`}</section>`;
 }
 async function runJointAnalysis() {
   if (!state.activeResult || state.formDirty) {toast('请先完成有效的规则判定。');return;}
@@ -262,10 +340,10 @@ async function exportJointAnalysis(id) {
 function openJointDetail(id) {
   const analysis = state.jointRuns.find(run => run.id === id) || state.activeJoint;
   if (!analysis) return;
-  modal('联合分析记录',`<div class="modal-record-actions"><button class="button" data-action="joint-open" data-analysis="${escape(analysis.id)}">${icon('arrow',14)}在检索页打开</button></div><p class="subtle">${escape(analysis.wellName)} / ${escape(analysis.referenceWellName)} · ${escape(analysis.time)}</p>${jointResultHtml(analysis,{embedded:true})}`,{wide:true});
+  modal('联合分析记录',`<div class="modal-record-actions"><button class="button" data-action="joint-open" data-analysis="${escape(analysis.id)}">${icon('arrow',14)}在规则与推理打开</button></div><p class="subtle">${escape(analysis.wellName)} / ${escape(analysis.referenceWellName)} · ${escape(analysis.time)}</p>${jointResultHtml(analysis,{embedded:true})}`,{wide:true});
 }
 function neighborStatusLabel(status) {
-  return status === 'recommended' ? '可参考' : status === 'review' ? '厚度差异待复核' : status === 'not_recommended' ? '不建议参考' : status === 'insufficient' ? '资料不足' : status === 'no_rule' ? '无规则' : status === 'conflict' ? '规则冲突' : '未完成';
+  return status === 'triggered' ? '厚度差待复核' : status === 'not_triggered' ? '未触发' : status === 'recommended' ? '可参考' : status === 'review' ? '厚度差异待复核' : status === 'not_recommended' ? '不建议参考' : status === 'insufficient' ? '资料不足' : status === 'no_rule' ? '无规则' : status === 'conflict' ? '规则冲突' : '未完成';
 }
 function neighborEvidenceModal(wellId) {
   const item = wellId === state.wellId ? {...currentWell(),distance:0} : state.neighborCandidates?.candidates?.find(candidate => candidate.wellId === wellId);
@@ -274,18 +352,16 @@ function neighborEvidenceModal(wellId) {
 }
 function neighborHtml() {
   const target = currentWell();
+  const targetLayer = state.neighborTargetLayer || target.layer || "";
   const result = state.neighborCandidates;
   const selected = result?.candidates?.find(candidate => candidate.wellId === state.neighborSelectedId) || null;
-  const rule = result?.rule || state.neighborRule || {};
-  const candidateRows = result?.candidates?.length ? `<div class="table-scroll"><table class="neighbor-table"><thead><tr><th>候选井</th><th>层位</th><th>距离</th><th>厚度</th><th>厚度差</th><th>资料</th><th>操作</th></tr></thead><tbody>${result.candidates.map(item => `<tr class="${item.wellId === state.neighborSelectedId ? 'selected' : ''}"><td><strong>${escape(item.short)}</strong><small>${escape(item.name)}</small></td><td>${escape(item.layer)} ${item.sameLayer ? badge('同层位','teal') : badge('层位不同','neutral')}</td><td class="nowrap">${escape(item.distance)} km</td><td>${escape(item.thickness)} m</td><td>${item.thicknessDifference === null ? '—' : `${escape(item.thicknessDifference)} m`}</td><td>${item.dataComplete ? badge('完整','teal') : badge('不足','amber')}</td><td><button class="text-button" data-action="neighbor-select" data-well="${escape(item.wellId)}">${item.wellId === state.neighborSelectedId ? '已选择' : '选择'}</button></td></tr>`).join('')}</tbody></table></div>` : `<div class="empty-state compact"><h3>当前半径内没有候选井</h3><p>可扩大搜索半径，或检查邻井授权范围。${result?.outOfRange ? `另有 ${result.outOfRange} 口授权井超出当前范围。` : ''}</p></div>`;
-  return heading('混合检索','邻井推荐','按层位与空间范围筛选候选井，再运行邻井可参考性规则和联合分析。',`<button class="button" data-route="reasoning">${icon('rule',15)}规则库与运行记录</button>`)+`
-  <div class="notice demo-note">${icon('info',16)}当前使用示例邻井距离、分层资料和规则。搜索半径、厚度差阈值与候选排序仅用于流程验证，正式规则由专家确认。</div>
-  <section class="panel analysis-context"><div class="panel-heading"><h2><span class="section-index">01</span>选择分析对象</h2>${badge('邻井推荐','blue')}</div><div class="analysis-fields"><label>目标井<select id="analysis-well">${projectWells().map(w=>`<option value="${w.id}" ${w.id===state.wellId?'selected':''}>${w.name}</option>`).join('')}</select></label><label>目标层位<input value="${escape(target.layer??'字段受限')}" readonly></label><label>搜索半径（km）<input id="neighbor-radius" type="number" min="0.1" max="50" step="0.1" value="${escape(state.neighborRadius)}"></label><label>分析场景<select id="scenario-select"><option value="strata" ${state.scenario==='strata'?'selected':''}>地层对比</option><option value="neighbor" ${state.scenario==='neighbor'?'selected':''}>邻井推荐</option></select></label></div><div class="analysis-fields neighbor-focus-row"><label class="wide">关注问题<input id="neighbor-focus" maxlength="200" value="${escape(state.neighborFocus)}" placeholder="例如：厚度变化是否支持地层对比"></label></div><div class="sample-controls"><button class="button primary" data-action="neighbor-search">${icon('search',15)}查询候选邻井</button><span class="subtle">只返回当前项目内、已授权且距离在范围内的井</span></div></section>
-  <section class="panel neighbor-candidates"><div class="panel-heading"><h2><span class="section-index">02</span>候选邻井</h2>${badge('A10 / A11','neutral')}</div>${result ? candidateRows + (result.outOfRange ? `<div class="evidence-footnote">${icon('info',14)}另有 ${result.outOfRange} 口授权井超出当前搜索半径。</div>` : '') : `<div class="judgement-empty">${icon('well',28)}<strong>等待查询候选邻井</strong><p>设置搜索半径和关注问题后，点击“查询候选邻井”。</p></div>`}</section>
-  ${selected ? `<div class="analysis-grid neighbor-selected"><section class="panel retrieved-panel"><div class="panel-heading"><h2><span class="section-index">03</span>候选井事实</h2>${badge('A07','neutral')}</div><div class="source-card"><div class="source-icon">${icon('well',19)}</div><div><strong>${escape(target.short)} 目标井</strong><small>${escape(target.layer??'字段受限')} · ${escape(target.depth??'字段受限')} · ${escape(target.thickness??'字段受限')} m</small><p>${escape(target.source??'来源受限')} · ${escape(target.version)}</p><button class="text-button" data-action="neighbor-evidence" data-well="${escape(target.id)}">查看目标井资料</button></div></div><div class="source-card"><div class="source-icon">${icon('well',19)}</div><div><strong>${escape(selected.short)} 候选井</strong><small>${escape(selected.layer)} · ${escape(selected.depth)} · ${escape(selected.thickness)} m</small><p>${escape(selected.source)} · ${escape(selected.version)}</p><button class="text-button" data-action="neighbor-evidence" data-well="${escape(selected.wellId)}">查看候选井资料</button></div></div><div class="evidence-footnote">${icon('link',14)}距离 ${escape(selected.distance)} km · 层位${selected.sameLayer?'一致':'不一致'} · 厚度差 ${selected.thicknessDifference===null?'缺失':escape(selected.thicknessDifference)+' m'}</div></section><section class="panel selected-rule"><div class="panel-heading"><h2><span class="section-index">04</span>邻井可参考性规则</h2>${badge('A08','neutral')}</div><div class="rule-detail"><div class="rule-name"><strong>${escape(rule.name||'邻井可参考性规则')}</strong>${badge(rule.enabled===false?'已停用':'适用',rule.enabled===false?'amber':'teal')}</div><div class="rule-code mono">${escape(rule.id||'—')} · ${escape(rule.version||'—')}</div><p>${escape(rule.description||'')}</p><dl><div><dt>选用理由</dt><dd>已选择邻井推荐场景和候选井；规则用于判断层位、距离和厚度差异。</dd></div><div><dt>判定条件</dt><dd>同层位、搜索范围内、厚度资料完整；厚度差不超过 ${escape(rule.maxThicknessDifference??'—')} m 时推荐参考。</dd></div><div><dt>规则来源</dt><dd>${escape(rule.source||'—')}</dd></div></dl></div><div class="neighbor-run-row"><button class="button primary" data-action="neighbor-run" ${permitted('run')?'':'disabled'}>${icon('play',15)}运行邻井判定</button><span class="subtle">T4：候选事实 → 规则关联 → 确定性判断</span></div></section></div>` : ''}
-  <section class="panel judgement-panel"><div class="panel-heading"><h2><span class="section-index">05</span>逐项判定与最终结论</h2>${badge('A09','neutral')}</div><div id="judgement-result">${state.activeResult ? resultHtml(state.activeResult) : `<div class="judgement-empty">${icon('rule',28)}<strong>等待运行邻井判定</strong><p>先选择候选井，再点击“运行邻井判定”查看逐项条件、结论和证据。</p></div>`}</div></section>
-  ${jointEntryHtml()}
-  ${state.activeJoint ? neighborReviewHtml(state.activeJoint) : ''}`;
+  const candidateRows = result?.candidates?.length ? `<div class="table-scroll"><table class="neighbor-table"><thead><tr><th>候选井</th><th>层位</th><th>距离</th><th>厚度</th><th>厚度差</th><th>资料</th><th>操作</th></tr></thead><tbody>${result.candidates.map(item => `<tr class="${item.wellId === state.neighborSelectedId ? "selected" : ""}"><td><strong>${escape(item.short)}</strong><small>${escape(item.name)}</small></td><td>${escape(item.layer)} ${item.sameLayer ? badge("同层位","teal") : badge("层位不同","neutral")}</td><td class="nowrap">${escape(item.distance)} km</td><td>${escape(item.thickness)} m</td><td>${item.thicknessDifference === null ? "—" : `${escape(item.thicknessDifference)} m`}</td><td>${item.dataComplete ? badge("完整","teal") : badge("不足","amber")}</td><td><button class="text-button" data-action="neighbor-select" data-well="${escape(item.wellId)}">${item.wellId === state.neighborSelectedId ? "已选择" : "选择"}</button></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state compact"><h3>当前半径内没有候选井</h3><p>可扩大搜索半径，或检查邻井授权范围。${result?.outOfRange ? `另有 ${result.outOfRange} 口授权井超出当前范围。` : ""}</p></div>`;
+  return heading("混合检索","邻井候选检索","按目标层位和空间范围检索已授权候选井，仅展示候选事实与证据。判定与结论请到“规则与推理”执行。",`<button class="button" data-route="reasoning">${icon("rule",15)}前往规则与推理</button>`)+retrievalScenarioSwitcherHtml()+`
+  <div class="notice demo-note">${icon("info",16)}本页只负责筛选候选井和展示证据，不运行规则判定。目标层位、搜索半径和关注问题仅影响检索结果。</div>
+  <section class="panel analysis-context"><div class="panel-heading"><h2><span class="section-index">01</span>选择检索对象</h2>${badge("邻井推荐","blue")}</div><div class="analysis-fields three-up"><label>目标井<select id="analysis-well">${projectWells().map(w => `<option value="${w.id}" ${w.id === state.wellId ? "selected" : ""}>${w.name}</option>`).join("")}</select></label><label>目标层位<input id="neighbor-target-layer" maxlength="40" value="${escape(state.neighborTargetLayer || target.layer || "")}" placeholder="输入目标层位，如 长 8₁"></label><label>搜索半径（km）<input id="neighbor-radius" type="number" min="0.1" max="50" step="0.1" value="${escape(state.neighborRadius)}"></label></div><div class="analysis-fields neighbor-focus-row"><label class="wide">关注问题<input id="neighbor-focus" maxlength="200" value="${escape(state.neighborFocus)}" placeholder="例如：厚度变化是否支持地层对比"></label></div><div class="sample-controls"><button class="button primary" data-action="neighbor-search">${icon("search",15)}查询候选邻井</button><span class="subtle">只返回当前项目内、已授权且距离在范围内的井</span></div></section>
+  <section class="panel neighbor-candidates"><div class="panel-heading"><h2><span class="section-index">02</span>候选邻井</h2>${badge("A10 / A11","neutral")}</div>${result ? candidateRows + (result.outOfRange ? `<div class="evidence-footnote">${icon("info",14)}另有 ${result.outOfRange} 口授权井超出当前搜索半径。</div>` : "") : `<div class="judgement-empty">${icon("well",28)}<strong>等待查询候选邻井</strong><p>输入目标层位、设置搜索半径和关注问题后，点击“查询候选邻井”。</p></div>`}</section>
+  ${selected ? `<div class="analysis-grid neighbor-selected"><section class="panel retrieved-panel"><div class="panel-heading"><h2><span class="section-index">03</span>候选井事实</h2>${badge("A07","neutral")}</div><div class="source-card"><div class="source-icon">${icon("well",19)}</div><div><strong>${escape(target.short)} 目标井</strong><small>${escape(targetLayer || "字段受限")} · ${escape(target.depth ?? "字段受限")} · ${escape(target.thickness ?? "字段受限")} m</small><p>${escape(target.source ?? "来源受限")} · ${escape(target.version)}</p><button class="text-button" data-action="neighbor-evidence" data-well="${escape(target.id)}">查看目标井资料</button></div></div><div class="source-card"><div class="source-icon">${icon("well",19)}</div><div><strong>${escape(selected.short)} 候选井</strong><small>${escape(selected.layer)} · ${escape(selected.depth)} · ${escape(selected.thickness)} m</small><p>${escape(selected.source)} · ${escape(selected.version)}</p><button class="text-button" data-action="neighbor-evidence" data-well="${escape(selected.wellId)}">查看候选井资料</button></div></div><div class="evidence-footnote">${icon("link",14)}距离 ${escape(selected.distance)} km · 层位${selected.sameLayer ? "一致" : "不一致"} · 厚度差 ${selected.thicknessDifference === null ? "缺失" : escape(selected.thicknessDifference) + " m"}</div></section><section class="panel retrieval-scope"><div class="panel-heading"><h2>检索条件</h2>${badge("只读","neutral")}</div><div class="rule-detail"><dl><div><dt>目标层位</dt><dd>${escape(targetLayer || "字段受限")}</dd></div><div><dt>搜索半径</dt><dd>${escape(result.radius)} km</dd></div><div><dt>候选井数</dt><dd>${result.candidates.length} 口</dd></div><div><dt>已选候选</dt><dd>${escape(selected.short)} · ${escape(selected.layer)}</dd></div></dl><div class="evidence-footnote">${icon("info",14)}邻居检索只返回候选事实，不运行可参考性规则。</div></div></section></div>` : ""}
+  ${selected ? retrievalNextStepHtml(`已选择候选井 ${selected.short}（${selected.layer}）。下一步在“规则与推理”中运行邻井可参考性判定。`) : `<section class="panel retrieval-next-step"><div class="retrieval-next-copy">${icon("info",21)}<div><strong>请先选择候选井</strong><p>查询候选邻井并在列表中选择一口候选井，之后即可进入规则与推理。</p></div></div></section>`}`;
 }
 function neighborReviewHtml(joint) {
   if (!joint || joint.scenario !== 'neighbor') return '';
@@ -296,10 +372,12 @@ function neighborReviewHtml(joint) {
 }
 async function loadNeighbors() {
   const radius = Number($('#neighbor-radius')?.value);
+  const targetLayer = $('#neighbor-target-layer')?.value.trim() || '';
   if (!Number.isFinite(radius) || radius <= 0 || radius > 50) {toast('搜索半径需大于 0 且不超过 50 km。');return;}
-  state.neighborRadius = radius;state.neighborFocus = $('#neighbor-focus')?.value.trim() || '';
+  if (!targetLayer) {toast('请输入目标层位。');return;}
+  state.neighborRadius = radius;state.neighborFocus = $('#neighbor-focus')?.value.trim() || '';state.neighborTargetLayer = targetLayer;
   try {
-    const data = await api('/business/neighbors',{projectId:state.projectId,wellId:state.wellId,radius});
+    const data = await api('/business/neighbors',{projectId:state.projectId,wellId:state.wellId,radius,targetLayer});
     state.neighborCandidates = data;state.neighborRule = data.rule;state.neighborSelectedId = data.candidates[0]?.wellId || '';
     state.activeResult = null;state.activeJoint = null;state.formDirty = false;
     render({preserveScroll:true});toast(data.candidates.length ? `找到 ${data.candidates.length} 口范围内候选井。` : '当前半径内没有授权候选井。');
@@ -312,8 +390,10 @@ function selectNeighbor(wellId) {
 async function runNeighborRule() {
   const selected = state.neighborCandidates?.candidates?.find(candidate => candidate.wellId === state.neighborSelectedId);
   if (!selected) {toast('请先选择候选井。');return;}
+  const targetLayer = $('#neighbor-target-layer')?.value.trim() || state.neighborTargetLayer || '';
+  if (!targetLayer) {toast('请输入目标层位。');return;}
   try {
-    const run = await api('/business/neighbor-run',{projectId:state.projectId,wellId:state.wellId,candidateWellId:selected.wellId,radius:state.neighborCandidates.radius,focus:state.neighborFocus});
+    const run = await api('/business/neighbor-run',{projectId:state.projectId,wellId:state.wellId,candidateWellId:selected.wellId,radius:state.neighborCandidates.radius,focus:state.neighborFocus,targetLayer});
     state.activeResult = run;state.activeJoint = null;state.formDirty = false;state.runs.unshift(run);
     render({preserveScroll:true});toast('邻井判定已保存，可继续生成联合分析。');
   } catch (error) {toast(error.message);}
@@ -497,12 +577,14 @@ function opBackupDetail(id){const item=state.operationsData?.backups?.find(recor
 function opRestoreDetail(id){const item=state.operationsData?.restores?.find(record=>record.id===id);if(!item)return;modal('恢复核查 · '+item.id,`<dl class="integration-meta"><div><dt>备份</dt><dd class="mono">${escape(item.backupId)}</dd></div><div><dt>状态</dt><dd>${escape(item.status)}</dd></div><div><dt>执行人</dt><dd>${escape(item.createdBy)}</dd></div><div><dt>时间</dt><dd>${escape(item.createdTime)}</dd></div></dl><p class="subtle">${escape(item.note)}</p><div class="table-scroll"><table class="operations-table"><thead><tr><th>对象</th><th>备份值</th><th>当前值</th><th>状态</th></tr></thead><tbody>${item.checks.map(check=>`<tr><td>${escape(check.key)}</td><td>${escape(check.snapshot)}</td><td>${escape(check.current)}</td><td>${badge(check.status,opStatusTone(check.status))}</td></tr>`).join('')}</tbody></table></div>`,{wide:true});}
 function reasoningHtml(){return state.reasoningView==='regression'?regressionHtml():rulesHtml();}
 function rulesHtml() {
-  return heading('规则与推理','规则库与判定记录','维护规则适用范围与版本，在检索结果页执行规则判定。',`<button class="button primary" data-route="retrieval">${icon('play',15)}打开规则判定面板</button>`)+`
-  <section class="panel rule-library"><div class="panel-heading"><h2>${icon('rule',18)}专家规则库</h2>${badge('示例规则 · 待专家确认','amber')}</div><div class="rule-library-body"><div><h3>${escape(state.rule.name)}</h3><p>${escape(state.rule.description)}</p><dl class="rule-attributes"><div><dt>规则编号</dt><dd class="mono">${state.rule.id}</dd></div><div><dt>适用场景</dt><dd>地层对比 / 已确认同层位</dd></div><div><dt>版本</dt><dd>${escape(state.rule.version)}</dd></div><div><dt>来源</dt><dd>${escape(state.rule.source)}</dd></div></dl></div><form id="rule-form" class="rule-settings"><label for="rule-threshold">厚度差阈值（m）</label><input id="rule-threshold" type="number" min="0.000001" step="any" value="${escape(state.rule.threshold)}" required><label class="checkbox-label"><input id="rule-enabled" type="checkbox" ${state.rule.enabled?'checked':''}>启用示例规则</label><button class="button primary" type="submit">保存示例规则</button><small>修改生成新示例版本，历史运行保留原规则快照。</small></form></div></section>
-  <section class="panel rule-library neighbor-rule-library"><div class="panel-heading"><h2>${icon('well',18)}邻井可参考性规则</h2>${badge('示例规则 · 待专家确认','amber')}</div><div class="rule-library-body"><div><h3>${escape(state.neighborRule?.name||'邻井可参考性规则')}</h3><p>${escape(state.neighborRule?.description||'')}</p><dl class="rule-attributes"><div><dt>规则编号</dt><dd class="mono">${escape(state.neighborRule?.id||'—')}</dd></div><div><dt>适用场景</dt><dd>邻井推荐 / 候选井可参考性</dd></div><div><dt>厚度差阈值</dt><dd>${escape(state.neighborRule?.maxThicknessDifference??'—')} m</dd></div><div><dt>版本</dt><dd>${escape(state.neighborRule?.version||'—')}</dd></div><div><dt>来源</dt><dd>${escape(state.neighborRule?.source||'—')}</dd></div></dl></div><div class="rule-settings"><small>在“混合检索 → 邻井推荐”中选择候选井后运行。当前为只读示例配置；阈值和启停维护留待规则库扩展。</small></div></div></section>
+  return heading("规则与推理","规则判定与结论","在混合检索结果基础上运行规则判定，查看逐项条件、最终结论、引用证据与联合分析。",`<button class="button primary" data-route="retrieval">${icon("search",15)}返回混合检索</button>`)+`
+  ${reasoningContextHtml()}
+  ${judgementWorkspaceHtml()}
+  <section class="panel rule-library"><div class="panel-heading"><h2>${icon("rule",18)}专家规则库</h2>${badge("示例规则 · 待专家确认","amber")}</div><div class="rule-library-body"><div><h3>${escape(state.rule.name)}</h3><p>${escape(state.rule.description)}</p><dl class="rule-attributes"><div><dt>规则编号</dt><dd class="mono">${state.rule.id}</dd></div><div><dt>适用场景</dt><dd>地层对比 / 已确认同层位</dd></div><div><dt>版本</dt><dd>${escape(state.rule.version)}</dd></div><div><dt>来源</dt><dd>${escape(state.rule.source)}</dd></div></dl></div>${strataRuleFormHtml(state.rule,"rule-settings","-library")}</div></section>
+  <section class="panel rule-library neighbor-rule-library"><div class="panel-heading"><h2>${icon("well",18)}邻井可参考性规则</h2>${badge("示例规则 · 待专家确认","amber")}</div><div class="rule-library-body"><div><h3>${escape(state.neighborRule?.name || "邻井可参考性规则")}</h3><p>${escape(state.neighborRule?.description || "")}</p><dl class="rule-attributes"><div><dt>规则编号</dt><dd class="mono">${escape(state.neighborRule?.id || "—")}</dd></div><div><dt>适用场景</dt><dd>邻井推荐 / 候选井可参考性</dd></div><div><dt>厚度差阈值</dt><dd>${escape(state.neighborRule?.maxThicknessDifference ?? "—")} m</dd></div><div><dt>版本</dt><dd>${escape(state.neighborRule?.version || "—")}</dd></div><div><dt>来源</dt><dd>${escape(state.neighborRule?.source || "—")}</dd></div></dl></div>${neighborRuleFormHtml(state.neighborRule || {},"rule-settings","-library")}</div></section>
   ${historyHtml()}
   ${jointHistoryHtml()}
-  <section class="panel typical-well"><div class="panel-heading"><h2>${icon('well',18)}典型井与整改回归</h2>${badge('M7-F6','neutral')}</div><div class="typical-body"><p>从已完成的联合分析建立案例，保存专家意见，登记问题，记录整改版本，复测原失败及受影响用例，并由专家确认关闭。</p><div class="typical-actions"><button class="button primary" data-action="regression-open">${icon('arrow',15)}进入整改回归</button></div></div></section>`;
+  <section class="panel typical-well"><div class="panel-heading"><h2>${icon("well",18)}典型井与整改回归</h2>${badge("M7-F6","neutral")}</div><div class="typical-body"><p>从已完成的联合分析建立案例，保存专家意见，登记问题，记录整改版本，复测原失败及受影响用例，并由专家确认关闭。</p><div class="typical-actions"><button class="button primary" data-action="regression-open">${icon("arrow",15)}进入整改回归</button></div></div></section>`;
 }
 function regressionStatusTone(status){return status==='待校核'?'amber':status==='已校核'||status==='已关闭'?'teal':status==='已驳回'?'red':status==='整改中'?'blue':status==='待关闭'?'teal':status==='待整改'?'amber':'neutral';}
 function regressionStatusLabel(status){return ({triggered:'厚度差待复核',not_triggered:'未触发',insufficient:'资料不足',no_rule:'无规则',conflict:'规则冲突',recommended:'可参考',review:'厚度差异待复核',not_recommended:'不建议参考'})[status]||status||'—';}
@@ -510,7 +592,7 @@ function regressionAnalysisLabel(analysis){return `${analysis.id} · ${analysis.
 function regressionCaseById(data,id){return data?.cases?.find(item=>item.id===id)||null;}
 function regressionIssueById(data,id){return data?.issues?.find(item=>item.id===id)||null;}
 function regressionCaseCreateHtml(data){
-  if(!data.analyses.length)return `<div class="empty-state compact"><h3>暂无可选联合分析</h3><p>请先在“混合检索”中完成规则判定和联合分析，再建立典型案例。</p><button class="button" data-route="retrieval">去生成联合分析</button></div>`;
+  if(!data.analyses.length)return `<div class="empty-state compact"><h3>暂无可选联合分析</h3><p>请先在“规则与推理”中完成规则判定和联合分析，再建立典型案例。</p><button class="button" data-route="reasoning">去生成联合分析</button></div>`;
   return `<form id="regression-case-form" class="regression-form"><label>基线联合分析<select id="regression-analysis">${data.analyses.map(item=>`<option value="${escape(item.id)}">${escape(regressionAnalysisLabel(item))}</option>`).join('')}</select></label><label>案例名称<input id="regression-case-name" maxlength="100" placeholder="例如：JH-01 长 8₁ 厚度差异复核"></label><label class="wide">案例说明<input id="regression-case-note" maxlength="500" placeholder="说明该案例要验证的典型井问题"></label><button type="button" class="button primary" data-action="regression-case-create">${icon('play',15)}创建案例</button></form>`;
 }
 function regressionCaseListHtml(data,cases=data.cases){
@@ -562,12 +644,12 @@ function regressionHtml(){
 }
 function historyHtml() {
   const runs=state.runs.filter(r=>r.projectId===state.projectId);
-  return `<section class="panel history-panel"><div class="panel-heading"><h2>${icon('clock',17)}规则判定运行记录</h2>${badge(`${runs.length} 条`,'neutral')}</div>${runs.length?`<div class="table-scroll"><table><thead><tr><th>运行编号</th><th>分析对象</th><th>判定结论</th><th>规则版本</th><th>时间</th><th>操作</th></tr></thead><tbody>${runs.map(run=>`<tr><td class="mono">${escape(run.id)}</td><td>${escape(run.wellName)}</td><td>${badge(neighborStatusLabel(run.result.status),['not_triggered','recommended'].includes(run.result.status)?'teal':['triggered','conflict','review'].includes(run.result.status)?'amber':'neutral')}</td><td>${escape(run.result.rule.version)}</td><td class="nowrap">${escape(run.time)}</td><td><button class="text-button" data-action="run-detail" data-run="${escape(run.id)}">详情</button></td></tr>`).join('')}</tbody></table></div>`:`<div class="empty-state">${icon('clock',30)}<h3>暂无规则判定记录</h3><p>在检索结果页运行判定后，可在这里回看输入、规则与证据。</p><button class="button" data-route="retrieval">打开规则判定面板</button></div>`}</section>`;
+  return `<section class="panel history-panel"><div class="panel-heading"><h2>${icon('clock',17)}规则判定运行记录</h2>${badge(`${runs.length} 条`,'neutral')}</div>${runs.length?`<div class="table-scroll"><table><thead><tr><th>运行编号</th><th>分析对象</th><th>判定结论</th><th>规则版本</th><th>时间</th><th>操作</th></tr></thead><tbody>${runs.map(run=>`<tr><td class="mono">${escape(run.id)}</td><td>${escape(run.wellName)}</td><td>${badge(neighborStatusLabel(run.result.status),['not_triggered','recommended'].includes(run.result.status)?'teal':['triggered','conflict','review'].includes(run.result.status)?'amber':'neutral')}</td><td>${escape(run.result.rule.version)}</td><td class="nowrap">${escape(run.time)}</td><td><button class="text-button" data-action="run-detail" data-run="${escape(run.id)}">详情</button></td></tr>`).join('')}</tbody></table></div>`:`<div class="empty-state">${icon('clock',30)}<h3>暂无规则判定记录</h3><p>在规则与推理中运行判定后，可在这里回看输入、规则与证据。</p><button class="button" data-route="reasoning">前往规则与推理</button></div>`}</section>`;
 }
 function evidenceModal(which) {
   const well=which==='reference'?referenceWell():currentWell();
   if(!authorizedAssets.some(a=>a.wellId===well.id&&a.objectType==='stratum')){toast('无权查看该分层证据。');return;}
-  modal('资料来源 · 分层记录',`<div class="source-dialog-title">${icon('file',23)}<div><h3>${escape(well.source??'受限或未提供')}</h3><p>${badge('虚构示例资料','neutral')} ${well.version}</p></div></div><dl class="evidence-attributes"><div><dt>井号</dt><dd>${well.short}</dd></div><div><dt>层位</dt><dd>${escape(well.layer??'受限或未提供')}</dd></div><div><dt>井段</dt><dd>${escape(well.depth??'受限或未提供')}</dd></div><div><dt>厚度</dt><dd>${escape(well.thickness??'字段受限')} m</dd></div><div><dt>定位</dt><dd>示例分层表 · 第1行</dd></div><div><dt>基准</dt><dd>MD / m</dd></div></dl><div class="source-quote">“${well.short}，${escape(well.layer??'受限或未提供')}，井段 ${escape(well.depth??'受限或未提供')}，厚度 ${escape(well.thickness??'字段受限')} m。”</div><p class="subtle">规则面板的样例数据或手工厚度值可能与此原始样例不同；实际判定所用数值及来源请查看本次输入快照。</p>`);
+  modal('资料来源 · 分层记录',`<div class="source-dialog-title">${icon('file',23)}<div><h3>${escape(well.source??'受限或未提供')}</h3><p>${badge('虚构示例资料','neutral')} ${well.version}</p></div></div><dl class="evidence-attributes"><div><dt>井号</dt><dd>${well.short}</dd></div><div><dt>层位</dt><dd>${escape(well.layer??'受限或未提供')}</dd></div><div><dt>井段</dt><dd>${escape(well.depth??'受限或未提供')}</dd></div><div><dt>厚度</dt><dd>${escape(well.thickness??'字段受限')} m</dd></div><div><dt>定位</dt><dd>示例分层表 · 第1行</dd></div><div><dt>基准</dt><dd>MD / m</dd></div></dl><div class="source-quote">“${well.short}，${escape(well.layer??'受限或未提供')}，井段 ${escape(well.depth??'受限或未提供')}，厚度 ${escape(well.thickness??'字段受限')} m。”</div><p class="subtle">规则与推理中的样例数据或手工厚度值可能与此原始样例不同；实际判定所用数值及来源请查看本次输入快照。</p>`);
 }
 async function runRule() {
   const sample=demoCases.find(c=>c.id===state.sampleId);
@@ -625,7 +707,7 @@ document.addEventListener('click',async event=>{
     state.selectedAssetId='';
     const changed=state.wellId!==well;
     state.wellId=well;state.selectedType=type;state.expanded.add(well);
-    if(changed){state.activeResult=null;state.activeJoint=null;}
+    if(changed){if(state.referenceWellId===well)state.referenceWellId='';state.neighborTargetLayer='';state.activeResult=null;state.activeJoint=null;}
     persist();
     graphUI.selectContext();
     if(changed||['graph','retrieval'].includes(route()))render({preserveScroll:true});else updateObjectSelection();
@@ -644,14 +726,14 @@ document.addEventListener('click',async event=>{
   if(action==='joint-open'){
     const analysis=state.jointRuns.find(item=>item.id===control.dataset.analysis)||state.activeJoint;
     if(!analysis)return;
-    state.scenario=analysis.scenario||'strata';state.wellId=analysis.wellId;state.expanded.add(analysis.wellId);
+    state.scenario=analysis.scenario||'strata';state.wellId=analysis.wellId;if(analysis.referenceWellId)state.referenceWellId=analysis.referenceWellId;state.expanded.add(analysis.wellId);
     const snapshot=analysis.result?.inputSnapshot;const input=snapshot?.run?.result?.input||{};const ref=snapshot?.referenceWell||{};
     if(analysis.scenario==='neighbor'&&snapshot){
       state.neighborRadius=Number(input.radius)||state.neighborRadius;state.neighborFocus=input.focus||'';state.neighborSelectedId=analysis.referenceWellId||'';
       state.neighborCandidates={target:{wellId:snapshot.targetWell?.id,short:snapshot.targetWell?.short,layer:input.targetLayer,depth:snapshot.targetWell?.depth,thickness:snapshot.targetWell?.thickness,source:snapshot.targetWell?.source,version:snapshot.targetWell?.version},radius:state.neighborRadius,outOfRange:0,rule:snapshot.run?.result?.rule||state.neighborRule,candidates:[{wellId:analysis.referenceWellId,name:ref.name,short:ref.short,layer:ref.layer,depth:ref.depth,thickness:ref.thickness,distance:Number(input.distance),source:ref.source,version:ref.version,sameLayer:input.layerMatch===true,thicknessDifference:snapshot.run?.result?.difference??null,dataComplete:input.dataComplete===true}]};
     } else if(analysis.scenario!=='neighbor'){state.neighborCandidates=null;state.neighborSelectedId='';}
     state.jointMode=analysis.mode==='demo-llm'?'demo-llm':'local';state.activeJoint=analysis;state.activeResult=state.runs.find(item=>item.id===analysis.runId)||snapshot?.run||null;state.formDirty=false;
-    $('dialog')?.close();if(route()==='retrieval')render();else location.hash='#/retrieval';return;
+    $('dialog')?.close();if(route()==='reasoning')render();else location.hash='#/reasoning';return;
   }
   if(action==='operations-tab'){state.operationsTab=control.dataset.tab;render({preserveScroll:true});return;}
   if(action==='operations-refresh'){await loadOperations(true);return;}
@@ -704,7 +786,7 @@ document.addEventListener('click',async event=>{
   }
   if(action==='notifications'){modal('我的待办',`<div class="task-list">${taskList()}</div><p class="subtle">当前展示示例校核任务。</p>`);return;}
   if(action==='profile'){modal('个人信息',`<div class="profile-card"><span class="avatar large">${escape(currentUser.name.slice(0,1))}</span><h3>${escape(currentUser.name)}</h3><p>${escape(currentUser.roleName)}</p></div><dl class="evidence-attributes"><div><dt>账号</dt><dd>${escape(currentUser.account)}</dd></div><div><dt>组织</dt><dd>${escape(currentUser.orgName)}</dd></div><div><dt>可访问项目</dt><dd>${projects.map(p=>escape(p.name)).join('、')||'尚未分配'}</dd></div></dl><div class="modal-actions"><button class="button danger" data-auth="logout">退出登录</button></div>`);return;}
-  if(action==='help') modal('工作台使用说明','<ol><li>从左侧数据树选择井或知识对象，下方查看属性。</li><li>进入数据接入，上传CSV/JSON并确认字段、单位和深度基准。</li><li>查看质量问题，配置主数据映射或修正副本，再运行校验。</li><li>合格版本可提交至待知识构建清单，原件与历史版本保留。</li><li>混合检索与规则判定仍使用独立的虚构样例数据。</li></ol><p class="subtle">OCR、外部连接器、实时流及知识实体关系抽取尚未接入。</p>');
+  if(action==='help') modal('工作台使用说明','<ol><li>从左侧数据树选择井或知识对象，下方查看属性。</li><li>进入数据接入，上传CSV/JSON并确认字段、单位和深度基准。</li><li>查看质量问题，配置主数据映射或修正副本，再运行校验。</li><li>合格版本可提交至待知识构建清单，原件与历史版本保留。</li><li>混合检索与规则判定仍使用独立的虚构样例数据；判定与结论在“规则与推理”中执行。</li></ol><p class="subtle">OCR、外部连接器、实时流及知识实体关系抽取尚未接入。</p>');
   }catch(error){toast(error.message);}
 });
 document.addEventListener('change',event=>{
@@ -714,8 +796,9 @@ document.addEventListener('change',event=>{
   constructionUI.change(event);
   graphUI.change(event);
   if(event.target.id==='project-select'&&ontologyUI.hasUnsaved()&&!window.confirm('当前本体有未保存修改，切换项目将放弃这些修改。是否继续？')){event.target.value=state.projectId;return;}
-  if(event.target.id==='project-select'){state.selectedAssetId='';state.graphReferenceWellId='';state.projectId=event.target.value;state.wellId=currentProject().wells[0];state.selectedType='well';state.expanded=new Set([state.wellId]);state.activeResult=null;state.treeFilter='';state.reasoningView='rules';state.regressionData=null;state.regressionCaseId='';state.regressionIssueId='';persist();render();}
-  if(event.target.id==='analysis-well'){state.wellId=event.target.value;state.selectedType='well';state.expanded.add(state.wellId);state.activeResult=null;state.activeJoint=null;state.neighborCandidates=null;state.neighborSelectedId='';graphUI.selectContext();persist();render();}
+  if(event.target.id==='project-select'){state.selectedAssetId='';state.graphReferenceWellId='';state.projectId=event.target.value;state.wellId=currentProject().wells[0];state.referenceWellId='';state.neighborTargetLayer='';state.selectedType='well';state.expanded=new Set([state.wellId]);state.activeResult=null;state.treeFilter='';state.reasoningView='rules';state.regressionData=null;state.regressionCaseId='';state.regressionIssueId='';persist();render();}
+  if(event.target.id==='analysis-well'){state.wellId=event.target.value;state.selectedType='well';state.expanded.add(state.wellId);if(state.referenceWellId===state.wellId)state.referenceWellId='';state.neighborTargetLayer='';state.activeResult=null;state.activeJoint=null;state.neighborCandidates=null;state.neighborSelectedId='';ensureReferenceWell();graphUI.selectContext();persist();render();}
+  if(event.target.id==='reference-well'){state.referenceWellId=event.target.value;state.activeResult=null;state.activeJoint=null;state.formDirty=false;render({preserveScroll:true});}
   if(event.target.id==='op-log-category'){state.opLogCategory=event.target.value;render({preserveScroll:true});}
   if(event.target.id==='op-log-status'){state.opLogStatus=event.target.value;render({preserveScroll:true});}
   if(event.target.id==='neighbor-radius'){state.neighborRadius=Number(event.target.value)||0;state.neighborCandidates=null;state.neighborSelectedId='';state.activeResult=null;state.activeJoint=null;state.formDirty=false;render({preserveScroll:true});}
@@ -725,6 +808,7 @@ document.addEventListener('change',event=>{
 });
 document.addEventListener('input',event=>{
   if(event.target.id==='neighbor-focus'){state.neighborFocus=event.target.value;invalidateNeighborResult();}
+  if(event.target.id==='neighbor-target-layer'){state.neighborTargetLayer=event.target.value;invalidateNeighborResult();}
   if(event.target.id==='op-log-query'){state.opLogQuery=event.target.value;}
   ontologyUI.input(event);
   if(event.target.id==='tree-search'){state.treeFilter=event.target.value;$('#tree-list').innerHTML=treeHtml();}
@@ -733,18 +817,24 @@ document.addEventListener('input',event=>{
 document.addEventListener('submit',async event=>{
   if(event.target.id.startsWith('gm-')){event.preventDefault();await graphUI.submit(event);return;}
   if(event.target.id.startsWith('kc-')){event.preventDefault();await constructionUI.submit(event);return;}
-  if(event.target.id.startsWith('onto-')||event.target.id.startsWith('ing-')||['login-form','admin-edit-form','audit-filter-form','rule-form'].includes(event.target.id))event.preventDefault();
+  if(event.target.id.startsWith('onto-')||event.target.id.startsWith('ing-')||['login-form','admin-edit-form','audit-filter-form','rule-form','rule-form-library','neighbor-rule-form','neighbor-rule-form-library'].includes(event.target.id))event.preventDefault();
   if(await ontologyUI.submit(event))return;
-  if(event.target.id.startsWith('ing-')||['login-form','admin-edit-form','audit-filter-form','rule-form'].includes(event.target.id))event.preventDefault();
+  if(event.target.id.startsWith('ing-')||['login-form','admin-edit-form','audit-filter-form','rule-form','rule-form-library','neighbor-rule-form','neighbor-rule-form-library'].includes(event.target.id))event.preventDefault();
   if(await ingestionUI.submit(event))return;
-  if(['login-form','admin-edit-form','audit-filter-form','rule-form'].includes(event.target.id))event.preventDefault();
+  if(['login-form','admin-edit-form','audit-filter-form','rule-form','rule-form-library','neighbor-rule-form','neighbor-rule-form-library'].includes(event.target.id))event.preventDefault();
   if(event.target.id==='login-form'){event.preventDefault();await login(event.target);return;}
   if(await usersUI.submit(event))return;
   if(!currentUser)return;
   try {
-  if(event.target.id==='rule-form'){
-    event.preventDefault();const threshold=Number($('#rule-threshold').value);if(!Number.isFinite(threshold)||threshold<=0){toast('请输入大于零的阈值。');return;}
-    state.rule=await api('/business/rule-edit',{projectId:state.projectId,wellId:state.wellId,threshold,enabled:$('#rule-enabled').checked});state.activeResult=null;await refreshWorkspace();toast('规则已保存，历史记录保留原版本。');
+  if(['rule-form','rule-form-library'].includes(event.target.id)){
+    const prefix=event.target.id.endsWith('-library')?'-library':'';
+    event.preventDefault();const threshold=Number($('#rule-threshold'+prefix).value);if(!Number.isFinite(threshold)||threshold<=0){toast('请输入大于零的阈值。');return;}
+    state.rule=await api('/business/rule-edit',{projectId:state.projectId,wellId:state.wellId,threshold,enabled:$('#rule-enabled'+prefix).checked});state.activeResult=null;await refreshWorkspace();toast('规则已保存，历史记录保留原版本。');
+  }
+  if(['neighbor-rule-form','neighbor-rule-form-library'].includes(event.target.id)){
+    const prefix=event.target.id.endsWith('-library')?'-library':'';
+    event.preventDefault();const maxThicknessDifference=Number($('#neighbor-rule-threshold'+prefix).value);if(!Number.isFinite(maxThicknessDifference)||maxThicknessDifference<=0){toast('请输入大于零的邻井厚度差阈值。');return;}
+    const saved=await api('/business/neighbor-rule-edit',{projectId:state.projectId,wellId:state.wellId,maxThicknessDifference,enabled:$('#neighbor-rule-enabled'+prefix).checked});state.neighborRule=saved;if(state.neighborCandidates)state.neighborCandidates.rule=saved;state.activeResult=null;state.activeJoint=null;await refreshWorkspace();toast('邻井规则已保存，下一次判定使用新阈值。');
   }
   }catch(error){toast(error.message);}
 });
@@ -753,7 +843,7 @@ const usersUI=createUsersUI({modal,toast,refresh:refreshWorkspace,getUser:()=>cu
 const ingestionUI=createIngestionUI({getContext:()=>({projectId:state.projectId,wellId:state.wellId,block:currentProject().block,canData:permitted('data'),canImport:permitted('import'),route:route()}),repaint:render,refresh:refreshWorkspace,modal,toast,go,constructionSelector:id=>ontologyUI.constructionSelector(id),selectAsset:asset=>{state.wellId=asset.wellId;state.selectedType=asset.objectType;state.selectedAssetId=asset.id;state.expanded.add(asset.wellId);}});
 const ontologyUI=createOntologyUI({getContext:()=>({projectId:state.projectId,canOntology:permitted('ontology'),canConstruction:permitted('construction'),assets:getAssets()}),repaint:render,modal,toast,go});
 const constructionUI=createConstructionUI({getContext:()=>({projectId:state.projectId,wellId:state.wellId,canConstruction:permitted('construction'),route:route()}),repaint:render,modal,toast,go});
-const graphUI=createGraphUI({getContext:()=>({projectId:state.projectId,wellId:state.wellId,selectedType:state.selectedType,canGraph:permitted('graph')}),repaint:render,modal,toast,go,openAsset:id=>ingestionUI.open(id),onSelect:context=>{if(context.wellId){if(state.wellId!==context.wellId)state.graphReferenceWellId='';state.wellId=context.wellId;state.expanded.add(context.wellId);}state.selectedType=objectTypes.some(t=>t.id===context.type)?context.type:'well';state.selectedAssetId='';state.activeResult=null;},onContext:context=>{if(context.wellId){state.wellId=context.wellId;state.expanded.add(context.wellId);}state.selectedType=objectTypes.some(t=>t.id===context.type)?context.type:'well';state.selectedAssetId='';state.graphReferenceWellId=context.referenceWellId||'';state.activeResult=null;}});
+const graphUI=createGraphUI({getContext:()=>({projectId:state.projectId,wellId:state.wellId,selectedType:state.selectedType,canGraph:permitted('graph')}),repaint:render,modal,toast,go,openAsset:id=>ingestionUI.open(id),onSelect:context=>{if(context.wellId){if(state.wellId!==context.wellId){state.graphReferenceWellId='';state.neighborTargetLayer='';}state.wellId=context.wellId;state.expanded.add(context.wellId);}state.selectedType=objectTypes.some(t=>t.id===context.type)?context.type:'well';state.selectedAssetId='';state.activeResult=null;},onContext:context=>{if(context.wellId){if(state.wellId!==context.wellId)state.neighborTargetLayer='';state.wellId=context.wellId;state.expanded.add(context.wellId);}state.selectedType=objectTypes.some(t=>t.id===context.type)?context.type:'well';state.selectedAssetId='';state.graphReferenceWellId=context.referenceWellId||'';if(context.referenceWellId&&context.referenceWellId!==state.wellId)state.referenceWellId=context.referenceWellId;state.activeResult=null;}});
 document.addEventListener('keydown',event=>{if((event.key==='Enter'||event.key===' ')&&event.target.matches('.gm-canvas [data-gm]')){event.preventDefault();event.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));}});
 document.addEventListener('dragstart',event=>ontologyUI.dragstart(event));
 document.addEventListener('dragover',event=>{if(event.target.closest('.onto-canvas'))event.preventDefault();});
@@ -767,7 +857,7 @@ window.addEventListener('beforeunload',event=>{if(ontologyUI.hasUnsaved()){event
 function applyPermissions(){
   for(const button of document.querySelectorAll('[data-route]'))if(!permitted(button.dataset.route))button.disabled=true;
   for(const button of document.querySelectorAll('[data-action]')){const key={import:'import','run-rule':'run','neighbor-search':'retrieval','neighbor-run':'run','neighbor-review':'review','export-run':'export','joint-analysis':'run','joint-export':'export'}[button.dataset.action];if(key&&!permitted(key))button.hidden=true;}
-  if(!permitted('rule-edit'))for(const input of document.querySelectorAll('#rule-form input,#rule-form button'))input.disabled=true;
+  if(!permitted('rule-edit'))for(const input of document.querySelectorAll('form[id^="rule-form"] input,form[id^="rule-form"] button,form[id^="neighbor-rule-form"] input,form[id^="neighbor-rule-form"] button'))input.disabled=true;
   if(!projects.length||route()==='users'){document.querySelector('.context-bar')?.classList.add('hidden');document.querySelector('.data-sidebar')?.classList.add('hidden');document.querySelector('.app-body')?.classList.add('admin-layout');}
 }
 function clearSession(message=''){
@@ -776,10 +866,10 @@ function clearSession(message=''){
   constructionUI.clear();
   graphUI.clear();state.graphReferenceWellId='';
   state.selectedAssetId='';
-  currentUser=null;projects=[];wells=[];initialTasks=[];authorizedAssets=[];allowedActions={};state.runs=[];state.jointRuns=[];state.neighborCandidates=null;state.neighborSelectedId='';state.reasoningView='rules';state.regressionData=null;state.regressionCaseId='';state.regressionIssueId='';state.integrationData=null;state.integrationError='';state.operationsData=null;state.operationsError='';state.imported=[];state.activeResult=null;state.activeJoint=null;state.jointMode='local';state.projectId='';state.wellId='';state.homeTab='overview';state.treeFilter='';state.selectedType='well';state.expanded=new Set();usersUI.clear();clearTimeout(sessionTimer);$('#overlay-root').innerHTML='';loginNotice=message;authLoading=false;location.hash='/login';render();
+  currentUser=null;projects=[];wells=[];initialTasks=[];authorizedAssets=[];allowedActions={};state.runs=[];state.jointRuns=[];state.referenceWellId='';state.neighborTargetLayer='';state.neighborCandidates=null;state.neighborSelectedId='';state.reasoningView='rules';state.regressionData=null;state.regressionCaseId='';state.regressionIssueId='';state.integrationData=null;state.integrationError='';state.operationsData=null;state.operationsError='';state.imported=[];state.activeResult=null;state.activeJoint=null;state.jointMode='local';state.projectId='';state.wellId='';state.homeTab='overview';state.treeFilter='';state.selectedType='well';state.expanded=new Set();usersUI.clear();clearTimeout(sessionTimer);$('#overlay-root').innerHTML='';loginNotice=message;authLoading=false;location.hash='/login';render();
 }
 async function refreshWorkspace(fetchData=true){
-  if(fetchData){const me=await api('/auth/me');currentUser=me.user;const data=await api('/workspace');projects=data.projects;wells=data.wells;initialTasks=data.tasks;authorizedAssets=data.assets;allowedActions=data.capabilities||{};state.runs=data.runs;state.jointRuns=data.jointRuns||[];state.rule=data.rule;state.neighborRule=data.neighborRule||state.neighborRule;state.jointProvider=data.jointProvider||state.jointProvider;state.demoLlmProvider=data.demoLlmProvider||state.demoLlmProvider;state.regressionData=null;state.integrationData=null;state.integrationError='';state.operationsData=null;state.operationsError='';if(!projects.some(p=>p.id===state.projectId))state.projectId=projects[0]?.id||'';if(!projectWells().some(w=>w.id===state.wellId))state.wellId=projectWells()[0]?.id||'';state.expanded.add(state.wellId);state.activeResult=null;state.activeJoint=null;clearTimeout(sessionTimer);sessionTimer=setTimeout(()=>clearSession('登录已失效，请重新登录。'),Math.max(1,me.expires-Date.now()));}
+  if(fetchData){const me=await api('/auth/me');currentUser=me.user;const data=await api('/workspace');projects=data.projects;wells=data.wells;initialTasks=data.tasks;authorizedAssets=data.assets;allowedActions=data.capabilities||{};state.runs=data.runs;state.jointRuns=data.jointRuns||[];state.rule=data.rule;state.neighborRule=data.neighborRule||state.neighborRule;state.jointProvider=data.jointProvider||state.jointProvider;state.demoLlmProvider=data.demoLlmProvider||state.demoLlmProvider;state.regressionData=null;state.integrationData=null;state.integrationError='';state.operationsData=null;state.operationsError='';if(!projects.some(p=>p.id===state.projectId))state.projectId=projects[0]?.id||'';if(!projectWells().some(w=>w.id===state.wellId))state.wellId=projectWells()[0]?.id||'';ensureReferenceWell();state.expanded.add(state.wellId);state.activeResult=null;state.activeJoint=null;clearTimeout(sessionTimer);sessionTimer=setTimeout(()=>clearSession('登录已失效，请重新登录。'),Math.max(1,me.expires-Date.now()));}
   render();
 }
 async function login(form){

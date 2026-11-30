@@ -127,7 +127,7 @@ export function mutate(db,user,entity,body,context={}) {
 }
 export function business(db,user,action,body,context={}) {
   ensureBusiness(db);
-  const required=action==='joint-run'||action==='neighbor-run'?'run':action==='joint-export'?'export':action==='neighbor-review'?'review':action==='neighbors'?'run':action;
+  const required=action==='joint-run'||action==='neighbor-run'?'run':action==='joint-export'?'export':action==='neighbor-review'?'review':action==='neighbors'?'run':action==='neighbor-rule-edit'?'rule-edit':action;
   const resourceAction=action==='neighbors'?'view':required;
   const p=findRecord(db.projects,body.projectId,'项目');requirePermission(db,user,required,p.id);
   const well=findRecord(db.wells,body.wellId,'井');if(!resourceAllowed(db,user,p.id,'well',well.id,well.id,resourceAction))fault('无权访问此井或执行此操作。',403);
@@ -136,11 +136,22 @@ export function business(db,user,action,body,context={}) {
     const item={id:`import-${db.sequence++}`,wellId:well.id,objectType:type.id,name:textValue(body.name,'资料名称'),type:type.type,source:'本地文件清单登记',version:'待解析',status:'待解析',tone:'amber'};db.assets.unshift(item);auditEvent(db,user,'登记资料',item.id,{}, {...context,projectId:p.id,wellId:well.id});return item;
   }
   if(action==='rule-edit') {const threshold=Number(body.threshold);if(!Number.isFinite(threshold)||threshold<=0)fault('阈值必须大于零。');const before=clone(db.rule);db.rule={...db.rule,threshold,enabled:body.enabled===true,version:`demo-${db.sequence++}`};auditEvent(db,user,'修改规则',db.rule.id,{before,after:db.rule},{...context,projectId:p.id,wellId:well.id});return db.rule;}
+  if(action==='neighbor-rule-edit') {
+    const maxThicknessDifference=Number(body.maxThicknessDifference);
+    if(!Number.isFinite(maxThicknessDifference)||maxThicknessDifference<=0)fault('邻井厚度差阈值必须大于零。');
+    const before=clone(db.neighborRule);
+    db.neighborRule={...db.neighborRule,maxThicknessDifference,enabled:body.enabled===true,version:`demo-${db.sequence++}`};
+    auditEvent(db,user,'修改邻井规则',db.neighborRule.id,{before,after:db.neighborRule},{...context,projectId:p.id,wellId:well.id});
+    return clone(db.neighborRule);
+  }
   if(action==='neighbors') {
     const radius=Number(body.radius);
     if(!Number.isFinite(radius)||radius<=0||radius>50)fault('搜索半径需大于 0 且不超过 50 km。',400);
     const target=protectFields(db,user,p.id,'well',well,well.id);
     if(!['layer','depth','thickness','source','distance'].every(field=>field in target))fault('目标井层位、井段、厚度、距离或来源字段受限。',403);
+    const requestedLayer=String(body.targetLayer??'').trim();
+    if(requestedLayer.length>40)fault('目标层位不能超过40字。');
+    const targetLayer=requestedLayer||target.layer;
     const candidates=[];let outOfRange=0;
     for(const candidate of db.wells.filter(item=>p.wells.includes(item.id)&&item.id!==well.id)) {
       if(!resourceAllowed(db,user,p.id,'well',candidate.id,candidate.id,'view'))continue;
@@ -151,11 +162,11 @@ export function business(db,user,action,body,context={}) {
       if(distance>radius){outOfRange++;continue;}
       const targetThickness=Number(target.thickness),candidateThickness=Number(peer.thickness);
       const difference=Number.isFinite(targetThickness)&&Number.isFinite(candidateThickness)?Number(Math.abs(targetThickness-candidateThickness).toFixed(6)):null;
-      candidates.push({wellId:candidate.id,name:candidate.name,short:candidate.short,layer:peer.layer,depth:peer.depth,thickness:peer.thickness,distance,source:peer.source,version:candidate.version,sameLayer:peer.layer===target.layer,thicknessDifference:difference,dataComplete:Number.isFinite(targetThickness)&&targetThickness>0&&Number.isFinite(candidateThickness)&&candidateThickness>0,withinRange:true});
+      candidates.push({wellId:candidate.id,name:candidate.name,short:candidate.short,layer:peer.layer,depth:peer.depth,thickness:peer.thickness,distance,source:peer.source,version:candidate.version,sameLayer:peer.layer===targetLayer,thicknessDifference:difference,dataComplete:Number.isFinite(targetThickness)&&targetThickness>0&&Number.isFinite(candidateThickness)&&candidateThickness>0,withinRange:true});
     }
     candidates.sort((a,b)=>Number(b.sameLayer)-Number(a.sameLayer)||a.distance-b.distance||a.short.localeCompare(b.short,'zh-CN'));
-    auditEvent(db,user,'查询候选邻井',well.id,{radius,count:candidates.length,outOfRange},{...context,projectId:p.id,wellId:well.id});
-    return {target:{wellId:well.id,short:well.short,layer:target.layer,depth:target.depth,thickness:target.thickness,source:target.source,version:well.version},radius,candidates,outOfRange,rule:clone(db.neighborRule)};
+    auditEvent(db,user,'查询候选邻井',well.id,{radius,targetLayer,count:candidates.length,outOfRange},{...context,projectId:p.id,wellId:well.id});
+    return {target:{wellId:well.id,short:well.short,layer:targetLayer,recordedLayer:target.layer,depth:target.depth,thickness:target.thickness,source:target.source,version:well.version},radius,targetLayer,candidates,outOfRange,rule:clone(db.neighborRule)};
   }
   if(action==='run') {
     const reference=findRecord(db.wells,body.referenceWellId,'参考井');if(!resourceAllowed(db,user,p.id,'well',reference.id,reference.id,'view'))fault('参考井未授权。',403);
@@ -177,11 +188,14 @@ export function business(db,user,action,body,context={}) {
     if(focus.length>200)fault('关注问题不能超过200字。');
     const target=protectFields(db,user,p.id,'well',well,well.id);
     const peer=protectFields(db,user,p.id,'well',candidate,candidate.id);
+    const requestedLayer=String(body.targetLayer??'').trim();
+    if(requestedLayer.length>40)fault('目标层位不能超过40字。');
+    const targetLayer=requestedLayer||target.layer;
     for(const item of [target,peer])if(!['layer','depth','thickness','source','distance'].every(field=>field in item))fault('邻井判定所需的层位、井段、厚度、距离或来源字段受限。',403);
     for(const item of [well,candidate]){const document=db.assets.find(asset=>asset.wellId===item.id&&asset.objectType==='stratum');if(!document||!resourceAllowed(db,user,p.id,'document',document.id,item.id))fault('分层证据未授权。',403);const protectedDoc=protectFields(db,user,p.id,'document',document,item.id);if(!('source' in protectedDoc))fault('证据来源字段受限。',403);}
     const distance=Number(peer.distance);
     const targetThickness=Number(target.thickness),candidateThickness=Number(peer.thickness);
-    const input={scenario:'neighbor',focus,targetLayer:target.layer,candidateLayer:peer.layer,radius,distance,targetThickness,candidateThickness,layerMatch:target.layer===peer.layer,withinRange:Number.isFinite(distance)&&distance<=radius,dataComplete:Number.isFinite(targetThickness)&&targetThickness>0&&Number.isFinite(candidateThickness)&&candidateThickness>0,evidenceIds:[`${well.id}-stratum`,`${candidate.id}-stratum`],wellId:well.id,referenceWellId:candidate.id,dataVersion:well.version};
+    const input={scenario:'neighbor',focus,targetLayer,candidateLayer:peer.layer,radius,distance,targetThickness,candidateThickness,layerMatch:targetLayer===peer.layer,withinRange:Number.isFinite(distance)&&distance<=radius,dataComplete:Number.isFinite(targetThickness)&&targetThickness>0&&Number.isFinite(candidateThickness)&&candidateThickness>0,evidenceIds:[`${well.id}-stratum`,`${candidate.id}-stratum`],wellId:well.id,referenceWellId:candidate.id,dataVersion:well.version};
     const run={id:`RUN-${db.sequence++}`,time:new Date().toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}),userId:user.id,projectId:p.id,wellId:well.id,referenceWellId:candidate.id,inputWellIds:[well.id,candidate.id],wellName:well.short,referenceWellName:candidate.short,scenario:'neighbor',measurementSource:'邻井候选（服务端判定）',result:evaluateNeighborRule(input,db.neighborRule)};
     db.runs.unshift(run);auditEvent(db,user,'运行邻井判定',run.id,{}, {...context,projectId:p.id,wellId:well.id});return run;
   }

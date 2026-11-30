@@ -78,6 +78,22 @@ test('邻井联合分析可由有校核权限的专家查看和登记意见，�
   assert.equal(workspace(db,engineer).jointRuns[0].review.decision,'modified');
   assert.throws(()=>business(db,expert,'neighbor-review',{projectId:'p1',wellId:'w1',analysisId:analysis.id,decision:'rejected',note:''}),/请填写/);
 });
+test('目标层位可输入，邻井阈值可修改并立即影响判定',()=>{
+  const db=makeDatabase(),admin=activeUser(db,'u1');
+  const custom=business(db,admin,'neighbors',{projectId:'p1',wellId:'w1',radius:3,targetLayer:'长 8₂'});
+  assert.equal(custom.target.layer,'长 8₂');
+  assert.equal(custom.candidates.find(item=>item.wellId==='w3').sameLayer,true);
+  assert.equal(custom.candidates.find(item=>item.wellId==='w2').sameLayer,false);
+  const run=business(db,admin,'neighbor-run',{projectId:'p1',wellId:'w1',candidateWellId:'w3',radius:3,targetLayer:'长 8₂'});
+  assert.equal(run.result.input.targetLayer,'长 8₂');
+  assert.equal(run.result.status,'recommended');
+  const rule=business(db,admin,'neighbor-rule-edit',{projectId:'p1',wellId:'w1',maxThicknessDifference:0.5,enabled:true});
+  assert.equal(rule.maxThicknessDifference,0.5);
+  const stricter=business(db,admin,'neighbor-run',{projectId:'p1',wellId:'w1',candidateWellId:'w3',radius:3,targetLayer:'长 8₂'});
+  assert.equal(stricter.result.status,'review');
+  assert.match(stricter.result.reason,/0.5 m/);
+  assert.throws(()=>business(db,admin,'neighbor-rule-edit',{projectId:'p1',wellId:'w1',maxThicknessDifference:0,enabled:true}),/大于零/);
+});
 test('HTTP 邻井候选、判定、联合分析与人工意见闭环',async()=>{
   const dir=await fs.mkdtemp(path.join(root,'tests','.neighbor-'));let server;
   try{
