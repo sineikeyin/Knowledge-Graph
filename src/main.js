@@ -709,6 +709,7 @@ document.addEventListener('click',async event=>{
 });
 document.addEventListener('change',event=>{
   usersUI.change(event);
+  ingestionUI.change(event);
   ontologyUI.change(event);
   constructionUI.change(event);
   graphUI.change(event);

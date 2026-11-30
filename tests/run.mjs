@@ -8,6 +8,7 @@ await import('./operations.test.mjs');
 await import('./access.test.mjs');
 await import('./server.test.mjs');
 await import('./ingestion.test.mjs');
+await import('./import-ui.test.mjs');
 await import('./ingestion-demo.test.mjs');
 await import('./ontology.test.mjs');
 await import('./construction.test.mjs');

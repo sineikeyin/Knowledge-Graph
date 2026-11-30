@@ -135,10 +135,28 @@ async function selectionSandbox(db){
   if(db)storage.setItem('geokg-offline-users-v1',JSON.stringify(db));
   const sandbox=vm.createContext({location:{protocol:'file:'},localStorage:storage,sessionStorage:storage,console,Date,URLSearchParams,window:{dispatchEvent(){}},document:{querySelector:()=>null},FormData:class{constructor(form){return Object.entries(form.values)[Symbol.iterator]();}}});
   vm.runInContext(source,sandbox);await vm.runInContext("api('/auth/login',{account:'admin',password:'GeoDemo!2026'})",sandbox);
-  await vm.runInContext(`var selectionState={projectId:'p1',wellId:'w3',selectedType:'well',canGraph:true},selectionUi;selectionUi=createGraphUI({getContext:()=>selectionState,repaint(){},modal(){},toast(){},go(){},onSelect:context=>{selectionState.wellId=context.wellId;selectionState.selectedType=context.type;},onContext:context=>{selectionState.wellId=context.wellId;selectionState.selectedType=context.type;},openAsset:async()=>{}});selectionUi.load();`,sandbox);
+  await vm.runInContext(`var selectionState={projectId:'p1',wellId:'w3',selectedType:'well',canGraph:true},selectionUi,selectionDialogs=[];selectionUi=createGraphUI({getContext:()=>selectionState,repaint(){},modal:(title,html)=>selectionDialogs.push({title,html}),toast(){},go(){},onSelect:context=>{selectionState.wellId=context.wellId;selectionState.selectedType=context.type;},onContext:context=>{selectionState.wellId=context.wellId;selectionState.selectedType=context.type;},openAsset:async()=>{}});selectionUi.load();`,sandbox);
   return sandbox;
 }
 const selectionGraph=(sandbox)=>vm.runInContext('selectionUi.html()',sandbox).match(/<svg class="gm-canvas"[\s\S]*?<\/svg>/)?.[0]||'';
+test('06 筛选、关联图和实体依次排列，仅详情操作弹出来源窗口，选择节点仍同步图谱',async()=>{
+  const f=graphFixture();f.publish();const sandbox=await selectionSandbox(f.db);
+  await vm.runInContext(`selectionState.wellId='w1';selectionUi.selectContext();`,sandbox);
+  const view=vm.runInContext('selectionUi.html()',sandbox);
+  assert.ok(view.indexOf('类型与筛选')<view.indexOf('所选对象的关联图'));
+  assert.ok(view.indexOf('所选对象的关联图')<view.indexOf('知识实体'));
+  assert.doesNotMatch(view,/gm-detail|资料固定版本|原件位置/);
+  assert.match(view,/data-gm="detail"/);assert.equal(vm.runInContext('selectionDialogs.length',sandbox),0);
+  const id=view.match(/data-gm="detail" data-id="([^"]+)"/)[1];sandbox.detailId=id;
+  await vm.runInContext(`selectionUi.click({target:{closest:()=>({dataset:{gm:'select',id:detailId}})}})`,sandbox);
+  assert.equal(vm.runInContext('selectionDialogs.length',sandbox),0);
+  await vm.runInContext(`selectionUi.click({target:{closest:()=>({dataset:{gm:'detail',id:detailId}})}})`,sandbox);
+  const dialog=vm.runInContext('selectionDialogs.at(-1)',sandbox);
+  assert.match(dialog.title,/对象详情与来源/);
+  for(const label of ['对象类型','所属井','来源文件','资料固定版本','本体版本','原件位置','原文 / 证据'])assert.ok(dialog.html.includes(label));
+  assert.equal(vm.runInContext('selectionState.wellId',sandbox),'w1');
+  assert.doesNotMatch(vm.runInContext('selectionUi.html()',sandbox),/gm-detail/);
+});
 test('06 关联图跟随当前井与对象，筛选即时更新、独立对象选择和刷新均保留正确中心',async()=>{
   const sandbox=await selectionSandbox();await vm.runInContext("selectionUi.change({target:{id:'gm-dataset',value:'demo'}})",sandbox);await vm.runInContext('selectionUi.load()',sandbox);
   assert.match(selectionGraph(sandbox),/JH-03/);assert.doesNotMatch(selectionGraph(sandbox),/JH-01/);
