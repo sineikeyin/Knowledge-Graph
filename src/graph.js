@@ -13,7 +13,7 @@ const gmSelect=(name,items,current)=>`<select name="${name}">${items.map(([id,la
 const gmPercent=value=>value===null?'无可比数据':`${(value*100).toFixed(1)}%`;
 const gmTabs=[['browse','实体与关系'],['paths','多跳路径'],['spatial','空间邻近'],['similar','相似井'],['algorithms','图算法'],['history','时序与版本'],['snapshots','快照与恢复']];
 
-export function createGraphUI({getContext,repaint,modal,toast,go,onContext,onSelect,openAsset}){
+export function createGraphUI({getContext,repaint,modal,toast,go,onContext,onSelect,openAsset,retrieval}){
   let inputs={};
   let selectionContext='';
   let model=null,project='',loading=false,error='',ticket=0,busy=false,dataset='published',tab='browse',selectedId='',page=1,kind='entity',filter={well:'',type:'',text:''},result=null,transferred=null;
@@ -41,6 +41,7 @@ export function createGraphUI({getContext,repaint,modal,toast,go,onContext,onSel
   }
   function syncSelection(force=false){
     if(!model||project!==ctx().projectId||!force&&selectionContext===contextKey())return;
+    for(const key of ['browse','paths','spatial','similar','algorithms','history'])retrieval?.invalidate('graph:'+key);
     const type=ctx().selectedType||'well';kind='entity';filter={well:ctx().wellId||'',type:type==='well'?'':type,text:''};inputs={};resetResults();transferred=null;
     const rows=filteredItems();selectedId=(rows.find(n=>n.typeId===type)||rows[0])?.id||'';selectionContext=contextKey();
   }
@@ -56,7 +57,9 @@ export function createGraphUI({getContext,repaint,modal,toast,go,onContext,onSel
   function html(){
     if(!ready())return `<div class="page-heading"><div><h1>图谱管理与关系查询</h1><p>${gmEsc(error||'正在读取授权图谱…')}</p></div>${gmButton('refresh','重试')}</div>`;
     syncSelection();
-    return `<div class="gm-module" ${busy?'aria-busy="true"':''}>${header()}${dataset==='demo'?'<div class="notice">当前为虚构图谱、坐标与指令示例；示例知识与正式发布数据分别保存。</div>':!model.nodes.length?'<div class="notice">暂无可访问的正式知识。请先在“知识构建”完成逐项校核和发布，或切换到虚构图谱示例体验查询。</div>':''}${({browse:browseHtml,paths:pathsHtml,spatial:spatialHtml,similar:similarHtml,algorithms:algorithmHtml,history:historyHtml,snapshots:snapshotsHtml}[tab])()}</div>`;
+    let content=({browse:browseHtml,paths:pathsHtml,spatial:spatialHtml,similar:similarHtml,algorithms:algorithmHtml,history:historyHtml,snapshots:snapshotsHtml}[tab])();
+    if(retrieval&&tab!=='snapshots'){content=content.replace('</form>',retrieval.fields('graph:'+tab)+'</form>')+retrieval.resultHtml('graph:'+tab,{management:true});}
+    return `<div class="gm-module" ${busy?'aria-busy="true"':''}>${header()}${dataset==='demo'?'<div class="notice">当前为虚构图谱、坐标与指令示例；示例知识与正式发布数据分别保存。</div>':!model.nodes.length?'<div class="notice">暂无可访问的正式知识。请先在“知识构建”完成逐项校核和发布，或切换到虚构图谱示例体验查询。</div>':''}${content}</div>`;
   }
   function browseHtml(){
     const rows=filteredItems();
@@ -84,7 +87,7 @@ export function createGraphUI({getContext,repaint,modal,toast,go,onContext,onSel
   function snapshotsHtml(){return `<section class="panel"><div class="panel-heading"><h2>正式图谱快照与回滚</h2>${model.capabilities.snapshot?gmButton('snapshot-new','创建正式图快照','',true):''}</div><p class="gm-note">快照覆盖正式知识图、名称索引和统计缓存。恢复不会覆盖上传原件、治理历史、本体版本、账号权限或空间坐标；恢复前自动创建备份。需要项目图谱及全部来源资料的发布权限。</p>${gmTable(['快照 / 名称','创建时间 / 人','知识范围','恢复'],model.snapshots.map(s=>[`${gmEsc(s.name)}<small class="block mono">${gmEsc(s.id)}</small>`,`${gmTime(s.createdAt)}<small class="block">${gmEsc(s.createdBy)}</small>`,`v${s.version} · ${s.entityCount} 实体 / ${s.relationCount} 关系`,model.capabilities.snapshot?gmButton('restore-dialog','恢复此快照',`data-id="${gmEsc(s.id)}"`):'无恢复权限']))}</section><section class="panel"><div class="panel-heading"><h2>恢复进度与核查记录</h2></div>${gmTable(['恢复任务','进度 / 状态','备份与版本','核查'],model.restores.map(r=>[`${gmEsc(r.id)}<small class="block">${gmTime(r.createdAt)}</small>`,`<progress value="${r.progress}" max="100">${r.progress}%</progress><small class="block">${r.progress}% · 已核查</small>`,`${gmEsc(r.backupId)}<small class="block">恢复至 v${r.version}</small>`,`${r.checks.entityCount} 实体 / ${r.checks.relationCount} 关系<small class="block">悬空关系 ${r.checks.danglingRelations} · 索引与缓存已重建</small><details><summary>处理步骤</summary>${gmJson(r)}</details>`]))}</section>`;}
   async function query(action,body){
     if(busy)return;busy=true;const p=ctx().projectId,id=ticket;
-    try{const data=await api('/graph/'+action,{...body,projectId:p,dataset});if(p!==ctx().projectId||id!==ticket)return;result={action,data};if(action==='algorithm')await load();repaint({preserveScroll:true});toast('查询 / 计算已完成。');}finally{busy=false;}
+    try{const data=await api('/graph/'+action,{...body,projectId:p,dataset});if(p!==ctx().projectId||id!==ticket)return;result={action,data};if(action==='algorithm')await load();if(retrieval)await retrieval.search('graph:'+(action==='algorithm'?'algorithms':action),{dataset,wellIds:body.wellId?[body.wellId]:[],hops:0,limit:200,minDepth:body.minDepth,maxDepth:body.maxDepth,depthType:body.depthType,datum:body.datum,operation:{action,input:body}});repaint({preserveScroll:true});toast('查询 / 计算已完成。');}finally{busy=false;}
   }
   async function mutate(action,body){if(busy)return;busy=true;const p=ctx().projectId;try{const data=await api('/graph/'+action,{...body,projectId:p});if(p!==ctx().projectId)return;close();await load();toast(action==='restore'?'快照已恢复，索引、缓存与关系完整性核查通过。':'记录已保存。');return data;}finally{busy=false;}}
   function transfer(nodes,description,referenceWellId,targetWellId){
@@ -112,7 +115,7 @@ export function createGraphUI({getContext,repaint,modal,toast,go,onContext,onSel
       if(action==='context'){const n=model.nodes.find(n=>n.id===id);if(n)transfer([n],`所选对象：${n.name}`);}
       if(action==='path-context'&&result?.action==='paths')transfer(result.data.nodes,`路径查询：${result.data.paths.length} 条路径，最大 ${result.data.maxHops} 跳`);
       if(action==='similar-context'&&result?.action==='similar'){const target=result.targetWellId||ctx().wellId;transfer(model.nodes.filter(n=>[target,id].includes(n.wellId)),`相似井：${wellName(target)} / ${wellName(id)}`,id,target);}
-      if(action==='job'){const job=model.jobs.find(j=>j.id===id);if(job){result={action:'algorithm',data:job};repaint({preserveScroll:true});}}
+      if(action==='job'){const job=model.jobs.find(j=>j.id===id);if(job){result={action:'algorithm',data:job};inputs.algorithm={...job.input,iterations:String(job.input.iterations||20)};if(retrieval){if(job.revision===model.revision)await retrieval.search('graph:algorithms',{dataset:job.input.dataset,wellIds:job.input.wellId?[job.input.wellId]:[],hops:0,limit:200,operation:{action:'algorithm',input:job.input}});else retrieval.invalidate('graph:algorithms','历史任务的图版本已变化，请按原条件重新提交后分析。');}repaint({preserveScroll:true});}}
       if(action==='snapshot-new')modal('创建正式知识图快照',`<form id="gm-snapshot">${gmLabel('快照名称',gmInput('name',`知识图 v${model.revision} 快照`,'required maxlength="100"'))}<p>当前正式图版本 v${model.revision}；原件和账号权限保留。</p><input name="expectedRevision" type="hidden" value="${model.revision}"><button class="button primary">创建快照</button></form>`);
       if(action==='restore-dialog'){const snapshot=model.snapshots.find(s=>s.id===id);if(snapshot)modal('确认恢复正式图谱',`<form id="gm-restore"><p>将正式图切换到 <strong>${gmEsc(snapshot.name)}</strong>，包含 ${snapshot.entityCount} 个实体、${snapshot.relationCount} 条关系。恢复前自动保存当前图快照。</p><p class="notice">原件、治理历史、本体、权限与空间坐标保留；本机名称索引和缓存将重建。</p><input name="snapshotId" type="hidden" value="${gmEsc(id)}"><input name="expectedRevision" type="hidden" value="${model.revision}">${gmLabel(`输入完整编号 ${gmEsc(id)} 确认`,gmInput('confirm','','required autocomplete="off"'))}<button class="button danger">确认恢复并核查</button></form>`);}
       if(action==='spatial-new')modal('登记有来源的空间坐标',`<form id="gm-spatial-save" class="gm-form">${gmLabel('名称',gmInput('name','','required maxlength="100"'))}${gmLabel('所属井',gmSelect('wellId',model.wells.map(w=>[w.id,w.name]),ctx().wellId))}${gmLabel('对象类型',gmSelect('kind',[['well','井口'],['trajectory','轨迹点'],['fault','断层折线']],'well'))}${gmLabel('来源资料',gmSelect('assetId',model.assets.map(a=>[a.id,`${wellName(a.wellId)} · ${a.name}`]),''))}${gmLabel('坐标系',gmSelect('crs',[['local','local：米制平面'],['EPSG:4326','EPSG:4326：经纬度']],'local'))}${gmLabel('坐标基准 / 框架',gmInput('frame','','required maxlength="80" placeholder="例：工区测量局部框架 2026"'))}${gmLabel('X / 经度',gmInput('x','','type="number" step="any" required'))}${gmLabel('Y / 纬度',gmInput('y','','type="number" step="any" required'))}${gmLabel('断层折线点 JSON（断层必填）','<textarea name="points" placeholder=\'[{"x":100,"y":0},{"x":100,"y":500}]\'></textarea>')}${gmLabel('坐标来源与测量说明',gmInput('source','','required maxlength="500"'))}<button class="button primary">保存空间坐标</button></form>`,{wide:true});
@@ -121,7 +124,7 @@ export function createGraphUI({getContext,repaint,modal,toast,go,onContext,onSel
   async function submit(event){
     const form=event.target;if(!form.id.startsWith('gm-'))return false;event.preventDefault();const values=Object.fromEntries(new FormData(form));inputs[form.id.slice(3)]={...values};
     try{
-      if(form.id==='gm-filter'){applyFilter(values);repaint({preserveScroll:true});return true;}
+      if(form.id==='gm-filter'){applyFilter(values);if(retrieval)await retrieval.search('graph:browse',{dataset,wellIds:values.well?[values.well]:[],objectTypes:values.kind==='entity'&&values.type?[values.type]:[],relationTypes:values.kind==='relation'&&values.type?[values.type]:[],keyword:values.kind==='entity'?values.text:'',nodeIds:values.kind==='relation'?[...new Set(filteredItems().flatMap(e=>[e.subjectId,e.objectId]))]:[],selectionNodeIds:values.kind==='relation'?[...new Set(filteredItems().flatMap(e=>[e.subjectId,e.objectId]))]:null,hops:1,limit:200});repaint({preserveScroll:true});return true;}
       if(form.id==='gm-paths')await query('paths',{...values,maxHops:Number(values.maxHops),directed:values.directed==='true'});
       if(form.id==='gm-spatial'){const keys=['minX','maxX','minY','maxY'],filled=keys.filter(k=>values[k]!=='');if(filled.length&&filled.length!==4)throw new Error('空间范围需填写完整的 X / Y 上下限。');await query('spatial',{...values,radius:Number(values.radius),...(filled.length?{bounds:Object.fromEntries(keys.map(k=>[k,Number(values[k])]))}:{})});}
       if(form.id==='gm-similar'){await query('similar',{...values,weights:{layer:Number(values.layer),curve:Number(values.curve),engineering:Number(values.engineering)}});if(result?.action==='similar')result.targetWellId=values.targetWellId;}
@@ -132,11 +135,15 @@ export function createGraphUI({getContext,repaint,modal,toast,go,onContext,onSel
       if(form.id==='gm-spatial-save')await mutate('spatial-save',{...values,x:Number(values.x),y:Number(values.y),...(values.kind==='fault'?{points:JSON.parse(values.points)}:{})});
     }catch(cause){toast(cause.message);}return true;
   }
+  function input(event){
+    const form=event.target.form;if(!retrieval||!form?.id?.startsWith('gm-')||event.target.dataset?.rtField)return false;const name=form.id.slice(3);if(!['filter','paths','spatial','similar','algorithm','history'].includes(name))return false;
+    inputs[name]=Object.fromEntries(new FormData(form));result=null;retrieval.invalidate('graph:'+(name==='filter'?'browse':name==='algorithm'?'algorithms':name));return true;
+  }
   function change(event){
-    if(event.target.id==='gm-dataset'){dataset=event.target.value;inputs={};model=null;selectionContext='';resetResults();selectedId='';transferred=null;load();}
+    if(event.target.id==='gm-dataset'){for(const key of ['browse','paths','spatial','similar','algorithms','history'])retrieval?.invalidate('graph:'+key);dataset=event.target.value;inputs={};model=null;selectionContext='';resetResults();selectedId='';transferred=null;load();}
     if(event.target.id==='gm-focus'){selectItem(event.target.value);repaint({preserveScroll:true});}
     if(event.target.id==='gm-spatial-target'){const record=model.spatial.find(r=>r.id===event.target.value),form=event.target.form;if(record&&form){form.elements.crs.value=record.crs;form.elements.frame.value=record.frame;}}
     if(event.target.form?.id==='gm-filter'&&['kind','well','type'].includes(event.target.name)){const values=Object.fromEntries(new FormData(event.target.form));if(event.target.name==='kind')values.type='';applyFilter(values);repaint({preserveScroll:true});}
   }
-  return {html,load,click,submit,change,retrievalHtml,selectContext(){syncSelection(true);},clear(){ticket++;inputs={};selectionContext='';model=null;project='';loading=false;error='';busy=false;dataset='published';tab='browse';selectedId='';transferred=null;resetResults();}};
+  return {html,load,click,submit,change,input,retrievalHtml,selectContext(){syncSelection(true);},clear(){ticket++;inputs={};selectionContext='';model=null;project='';loading=false;error='';busy=false;dataset='published';tab='browse';selectedId='';transferred=null;resetResults();}};
 }

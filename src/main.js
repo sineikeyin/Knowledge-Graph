@@ -6,7 +6,7 @@ import {createIngestionUI} from './ingestion.js';
 import {createOntologyUI} from './ontology.js';
 import {createConstructionUI} from './construction.js';
 import {createGraphUI} from './graph.js';
-import {createRetrievalUI} from './retrieval.js';
+import {createRetrievalUI,renderHybridRetrieval} from './retrieval.js';
 let projects=[],wells=[],initialTasks=[],authorizedAssets=[],allowedActions={},currentUser=null,authLoading=true,loginNotice='',sessionTimer;
 const permitted=(permission)=>['import','run','export','rule-edit'].includes(permission)?(allowedActions[state.wellId]||[]).includes(permission):currentUser?.permissions.includes('manage')||((projects.find(p=>p.id===state.projectId)?.permissions||currentUser?.permissions||[]).includes(permission));
 import {evaluateThicknessRule} from './rules.js';
@@ -17,7 +17,7 @@ function readSaved() {return {};} // 业务数据从当前身份的服务端授�
 // 保留旧版浏览器数据，但不将其自动归属到任何登录账号。
 const saved = readSaved();
 const state = {
-  projectId: '',
+  projectId: '', retrievalLayer:'', retrievalTransferred:false,
   wellId: saved.wellId || 'w1', selectedType: saved.selectedType || 'well',
   expanded: new Set([saved.wellId || 'w1']), treeFilter: '', homeTab:'overview',
   sampleId:'triggered', scenario:'strata', activeResult:null, activeJoint:null, jointLoading:false, jointMode:'local', formDirty:false, referenceWellId:'',
@@ -64,7 +64,7 @@ function retrievalScenarioSwitcherHtml() {
       + '<span class="scenario-switch-copy"><strong>' + item.title + '</strong><small>' + item.desc + '</small></span>'
       + '<span class="scenario-switch-state">' + (active ? '当前场景' : '切换') + '</span></button>';
   }).join('');
-  return '<section class="panel scenario-switcher" aria-label="混合检索分析场景"><div class="panel-heading"><h2>' + icon('layers',18) + '混合检索分析场景</h2><span class="subtle">先选择场景，再检索资料；规则判定与联合分析在“规则与推理”中完成</span></div><div class="scenario-switch-grid">' + cards + '</div></section>';
+  return '<section class="panel scenario-switcher" aria-label="混合检索分析场景"><div class="panel-heading"><h2>' + icon('layers',18) + '混合检索分析场景</h2><span class="subtle">先选择场景，再检索相关图谱、核对证据并生成分析</span></div><div class="scenario-switch-grid">' + cards + '</div></section>';
 }
 const route = () => (location.hash.match(/^#\/([a-z]+)/)?.[1] || 'home');
 function persist() {} // 数据通过鉴权接口保存，不共享浏览器业务缓存。
@@ -141,9 +141,9 @@ function pageHtml(page) {
   if(page==='users')return usersUI.html();
   if(!projects.length)return heading('工作空间','暂无可访问项目','您的账号尚未分配项目或井，请联系管理员。');
   if(page==='home') return homeHtml();
-  if(page==='retrieval') return retrievalUI.html();
+  if(page==='retrieval') return retrievalHtml();
   if(page==='reasoning') return reasoningHtml();
-  if(page==='graph') return retrievalUI.html({management:true})+graphUI.html();
+  if(page==='graph') return graphUI.html();
   if(page==='data') return ingestionUI.html();
   if(page==='ontology') return ontologyUI.html();
   if(page==='construction') return constructionUI.html();
@@ -247,19 +247,8 @@ function neighborJudgementHtml() {
 function judgementWorkspaceHtml() {
   return state.scenario === "neighbor" ? neighborJudgementHtml() : strataJudgementHtml();
 }
-function strataRetrievalHtml() {
-  const target = currentWell();
-  const ref = referenceWell();
-  const evidence = [target, ref].filter((w, i, list) => list.findIndex(x => x.id === w.id) === i).map(w => {
-    const asset = authorizedAssets.find(a => a.wellId === w.id && a.objectType === "stratum");
-    return asset ? `<div class="source-card"><div class="source-icon">${icon("file",19)}</div><div><strong>${escape(w.short)} 分层记录</strong><small>${escape(w.layer ?? "字段受限")} · ${escape(w.depth ?? "字段受限")} · MD / m</small><p>${escape(asset.source ?? "来源字段受限")}</p><button class="text-button" data-action="evidence" data-evidence="${w.id === target.id ? "target" : "reference"}">查看原始记录</button></div></div>` : `<div class="admin-note">${escape(w.short)} 分层证据不可访问。</div>`;
-  }).join("");
-  return heading("混合检索","资料检索","选择目标井与参考井，检索已授权的地层、井段和分层证据。判定与结论请在“规则与推理”中执行。",`<button class="button" data-route="reasoning">${icon("rule",15)}前往规则与推理</button>`)+retrievalScenarioSwitcherHtml()+`
-  ${graphUI.retrievalHtml()}<div class="notice demo-note">${icon("info",16)}本页只负责检索和展示证据，不生成规则判定或结论。</div>
-  <section class="panel analysis-context"><div class="panel-heading"><h2><span class="section-index">01</span>选择检索对象</h2>${badge("地层对比","blue")}</div><div class="analysis-fields three-up"><label>目标井<select id="analysis-well">${projectWells().map(w => `<option value="${w.id}" ${w.id === state.wellId ? "selected" : ""}>${w.name}</option>`).join("")}</select></label>${referenceWellFieldHtml(ref.id,target.id)}<label>井段 / 层位<input value="${escape(target.layer ?? "字段受限")} · ${escape(target.depth ?? "字段受限")}" readonly></label></div></section>
-  <div class="analysis-grid"><section class="panel retrieved-panel"><div class="panel-heading"><h2><span class="section-index">02</span>检索到的资料</h2>${badge("A07","neutral")}</div>${evidence}<div class="evidence-footnote">${icon("link",14)}井 → 井段 → 地层 → 分层记录；资料版本 ${target.version}</div></section><section class="panel retrieval-scope"><div class="panel-heading"><h2>检索范围与版本</h2>${badge("只读","neutral")}</div><div class="rule-detail"><dl><div><dt>目标井</dt><dd>${escape(target.short)} · ${escape(target.layer ?? "字段受限")}</dd></div><div><dt>参考井</dt><dd>${escape(ref.short)} · ${escape(ref.layer ?? "字段受限")}</dd></div><div><dt>井段</dt><dd>${escape(target.depth ?? "字段受限")} / ${escape(ref.depth ?? "字段受限")}</dd></div><div><dt>资料版本</dt><dd>${escape(target.version)} / ${escape(ref.version)}</dd></div></dl><div class="evidence-footnote">${icon("info",14)}混合检索只返回已授权资料，不生成规则结论。</div></div></section></div>
-  ${retrievalNextStepHtml(`已检索 ${target.short} 与 ${ref.short} 的分层记录。下一步在“规则与推理”中选择样例并运行判定。`)}`;
-}
+function strataRetrievalHtml() { return renderHybridRetrieval({state,wells:projectWells(),referenceWellId:referenceWell().id,heading,scenarioSwitcher:retrievalScenarioSwitcherHtml,referenceField:referenceWellFieldHtml,icon,ui:retrievalUI}); }
+
 function resultHtml(run) {
   const r=run.result;const tone=['triggered','conflict','review'].includes(r.status)?'amber':['not_triggered','recommended'].includes(r.status)?'teal':r.status==='error'?'red':'slate';
   return `<div class="result-summary ${tone}"><span class="result-icon">${icon(['not_triggered','recommended'].includes(r.status)?'check':['triggered','review'].includes(r.status)?'warning':'info',24)}</span><div><strong>${escape(r.title)}</strong><p>${escape(r.reason)}</p></div>${badge('示例判定',tone)}</div>${r.steps.length?`<div class="table-scroll"><table class="judgement-table"><thead><tr><th>判定项</th><th>实际值</th><th>规则条件</th><th>逐项结果</th></tr></thead><tbody>${r.steps.map(step=>`<tr><td>${step.name}</td><td>${escape(step.actual)}</td><td>${escape(step.condition)}</td><td>${badge(step.passed?'满足':'不满足',step.passed?'teal':'neutral')}</td></tr>`).join('')}</tbody></table></div>`:''}<div class="result-evidence"><span>${icon('link',14)}证据：${escape(run.measurementSource)} · 输入快照已留存</span><button class="text-button" data-action="run-evidence" data-run="${escape(run.id)}">查看本次依据</button></div><div class="run-meta"><span class="mono">${escape(run.id)}</span><span>${escape(run.time)} · ${escape(r.rule.version)}</span><button class="text-button" data-action="export-run" data-run="${escape(run.id)}">${icon('download',13)}导出记录</button></div>`;
@@ -352,19 +341,8 @@ function neighborEvidenceModal(wellId) {
   if (!item) return;
   modal('候选井资料 · 分层记录',`<div class="source-dialog-title">${icon('file',23)}<div><h3>${escape(item.name)}</h3><p>${badge('虚构示例资料','neutral')} ${escape(item.version)}</p></div></div><dl class="evidence-attributes"><div><dt>井号</dt><dd>${escape(item.short)}</dd></div><div><dt>层位</dt><dd>${escape(item.layer)}</dd></div><div><dt>井段</dt><dd>${escape(item.depth)}</dd></div><div><dt>厚度</dt><dd>${escape(item.thickness)} m</dd></div><div><dt>距离</dt><dd>${escape(item.distance)} km</dd></div><div><dt>来源</dt><dd>${escape(item.source)}</dd></div></dl><p class="subtle">该资料来自当前项目的示例分层记录；联合分析中的具体数值以输入快照为准。</p>`);
 }
-function neighborHtml() {
-  const target = currentWell();
-  const targetLayer = state.neighborTargetLayer || target.layer || "";
-  const result = state.neighborCandidates;
-  const selected = result?.candidates?.find(candidate => candidate.wellId === state.neighborSelectedId) || null;
-  const candidateRows = result?.candidates?.length ? `<div class="table-scroll"><table class="neighbor-table"><thead><tr><th>候选井</th><th>层位</th><th>距离</th><th>厚度</th><th>厚度差</th><th>资料</th><th>操作</th></tr></thead><tbody>${result.candidates.map(item => `<tr class="${item.wellId === state.neighborSelectedId ? "selected" : ""}"><td><strong>${escape(item.short)}</strong><small>${escape(item.name)}</small></td><td>${escape(item.layer)} ${item.sameLayer ? badge("同层位","teal") : badge("层位不同","neutral")}</td><td class="nowrap">${escape(item.distance)} km</td><td>${escape(item.thickness)} m</td><td>${item.thicknessDifference === null ? "—" : `${escape(item.thicknessDifference)} m`}</td><td>${item.dataComplete ? badge("完整","teal") : badge("不足","amber")}</td><td><button class="text-button" data-action="neighbor-select" data-well="${escape(item.wellId)}">${item.wellId === state.neighborSelectedId ? "已选择" : "选择"}</button></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state compact"><h3>当前半径内没有候选井</h3><p>可扩大搜索半径，或检查邻井授权范围。${result?.outOfRange ? `另有 ${result.outOfRange} 口授权井超出当前范围。` : ""}</p></div>`;
-  return heading("混合检索","邻井候选检索","按目标层位和空间范围检索已授权候选井，仅展示候选事实与证据。判定与结论请到“规则与推理”执行。",`<button class="button" data-route="reasoning">${icon("rule",15)}前往规则与推理</button>`)+retrievalScenarioSwitcherHtml()+`
-  <div class="notice demo-note">${icon("info",16)}本页只负责筛选候选井和展示证据，不运行规则判定。目标层位、搜索半径和关注问题仅影响检索结果。</div>
-  <section class="panel analysis-context"><div class="panel-heading"><h2><span class="section-index">01</span>选择检索对象</h2>${badge("邻井推荐","blue")}</div><div class="analysis-fields three-up"><label>目标井<select id="analysis-well">${projectWells().map(w => `<option value="${w.id}" ${w.id === state.wellId ? "selected" : ""}>${w.name}</option>`).join("")}</select></label><label>目标层位<input id="neighbor-target-layer" maxlength="40" value="${escape(state.neighborTargetLayer || target.layer || "")}" placeholder="输入目标层位，如 长 8₁"></label><label>搜索半径（km）<input id="neighbor-radius" type="number" min="0.1" max="50" step="0.1" value="${escape(state.neighborRadius)}"></label></div><div class="analysis-fields neighbor-focus-row"><label class="wide">关注问题<input id="neighbor-focus" maxlength="200" value="${escape(state.neighborFocus)}" placeholder="例如：厚度变化是否支持地层对比"></label></div><div class="sample-controls"><button class="button primary" data-action="neighbor-search">${icon("search",15)}查询候选邻井</button><span class="subtle">只返回当前项目内、已授权且距离在范围内的井</span></div></section>
-  <section class="panel neighbor-candidates"><div class="panel-heading"><h2><span class="section-index">02</span>候选邻井</h2>${badge("A10 / A11","neutral")}</div>${result ? candidateRows + (result.outOfRange ? `<div class="evidence-footnote">${icon("info",14)}另有 ${result.outOfRange} 口授权井超出当前搜索半径。</div>` : "") : `<div class="judgement-empty">${icon("well",28)}<strong>等待查询候选邻井</strong><p>输入目标层位、设置搜索半径和关注问题后，点击“查询候选邻井”。</p></div>`}</section>
-  ${selected ? `<div class="analysis-grid neighbor-selected"><section class="panel retrieved-panel"><div class="panel-heading"><h2><span class="section-index">03</span>候选井事实</h2>${badge("A07","neutral")}</div><div class="source-card"><div class="source-icon">${icon("well",19)}</div><div><strong>${escape(target.short)} 目标井</strong><small>${escape(targetLayer || "字段受限")} · ${escape(target.depth ?? "字段受限")} · ${escape(target.thickness ?? "字段受限")} m</small><p>${escape(target.source ?? "来源受限")} · ${escape(target.version)}</p><button class="text-button" data-action="neighbor-evidence" data-well="${escape(target.id)}">查看目标井资料</button></div></div><div class="source-card"><div class="source-icon">${icon("well",19)}</div><div><strong>${escape(selected.short)} 候选井</strong><small>${escape(selected.layer)} · ${escape(selected.depth)} · ${escape(selected.thickness)} m</small><p>${escape(selected.source)} · ${escape(selected.version)}</p><button class="text-button" data-action="neighbor-evidence" data-well="${escape(selected.wellId)}">查看候选井资料</button></div></div><div class="evidence-footnote">${icon("link",14)}距离 ${escape(selected.distance)} km · 层位${selected.sameLayer ? "一致" : "不一致"} · 厚度差 ${selected.thicknessDifference === null ? "缺失" : escape(selected.thicknessDifference) + " m"}</div></section><section class="panel retrieval-scope"><div class="panel-heading"><h2>检索条件</h2>${badge("只读","neutral")}</div><div class="rule-detail"><dl><div><dt>目标层位</dt><dd>${escape(targetLayer || "字段受限")}</dd></div><div><dt>搜索半径</dt><dd>${escape(result.radius)} km</dd></div><div><dt>候选井数</dt><dd>${result.candidates.length} 口</dd></div><div><dt>已选候选</dt><dd>${escape(selected.short)} · ${escape(selected.layer)}</dd></div></dl><div class="evidence-footnote">${icon("info",14)}邻居检索只返回候选事实，不运行可参考性规则。</div></div></section></div>` : ""}
-  ${selected ? retrievalNextStepHtml(`已选择候选井 ${selected.short}（${selected.layer}）。下一步在“规则与推理”中运行邻井可参考性判定。`) : `<section class="panel retrieval-next-step"><div class="retrieval-next-copy">${icon("info",21)}<div><strong>请先选择候选井</strong><p>查询候选邻井并在列表中选择一口候选井，之后即可进入规则与推理。</p></div></div></section>`}`;
-}
+function neighborHtml() { return renderHybridRetrieval({state,wells:projectWells(),referenceWellId:'',heading,scenarioSwitcher:retrievalScenarioSwitcherHtml,referenceField:referenceWellFieldHtml,icon,ui:retrievalUI}); }
+
 function neighborReviewHtml(joint) {
   if (!joint || joint.scenario !== 'neighbor') return '';
   const review = joint.review;
@@ -718,7 +696,8 @@ document.addEventListener('click',async event=>{
   }
   if(action==='home-tab'){state.homeTab=control.dataset.tab;render();return;}
   if(action==='refresh'){state.updatedAt=new Date();await refreshWorkspace();toast('已重新读取当前身份与授权范围。');return;}
-  if(action==='scenario'){go('retrieval',control.dataset.scenario);return;}
+  if(action==='retrieval-reset-transfer'){state.retrievalTransferred=false;render({preserveScroll:true});return;}
+  if(action==='scenario'){state.retrievalTransferred=false;go('retrieval',control.dataset.scenario);return;}
   if(action==='run-rule'){await runRule();return;}
   if(action==='evidence'){evidenceModal(control.dataset.evidence);return;}
   if(action==='run-detail'||action==='run-evidence'){
@@ -798,8 +777,10 @@ document.addEventListener('change',event=>{
   ontologyUI.change(event);
   constructionUI.change(event);
   graphUI.change(event);
-  retrievalUI.input(event);
-  if(event.target.form?.id==='rt-query')render({preserveScroll:true});
+  if(graphUI.input?.(event)&&event.target.form?.id!=='gm-filter')render({preserveScroll:true});
+  if(event.target.dataset?.rtField||event.target.dataset?.rtGroup)retrievalUI.input(event);
+  if(['analysis-well','reference-well','neighbor-radius','retrieval-layer','neighbor-target-layer','project-select'].includes(event.target.id)){state.retrievalTransferred=false;retrievalUI.invalidate('hybrid:'+state.scenario);}
+  if(event.target.dataset?.rtGroup||event.target.dataset?.rtField)return;
   if(event.target.id==='project-select'&&ontologyUI.hasUnsaved()&&!window.confirm('当前本体有未保存修改，切换项目将放弃这些修改。是否继续？')){event.target.value=state.projectId;return;}
   if(event.target.id==='project-select'){state.selectedAssetId='';state.graphReferenceWellId='';state.projectId=event.target.value;state.wellId=currentProject().wells[0];state.referenceWellId='';state.neighborTargetLayer='';state.selectedType='well';state.expanded=new Set([state.wellId]);state.activeResult=null;state.treeFilter='';state.reasoningView='rules';state.regressionData=null;state.regressionCaseId='';state.regressionIssueId='';persist();render();}
   if(event.target.id==='analysis-well'){state.wellId=event.target.value;state.selectedType='well';state.expanded.add(state.wellId);if(state.referenceWellId===state.wellId)state.referenceWellId='';state.neighborTargetLayer='';state.activeResult=null;state.activeJoint=null;state.neighborCandidates=null;state.neighborSelectedId='';ensureReferenceWell();graphUI.selectContext();persist();render();}
@@ -812,7 +793,10 @@ document.addEventListener('change',event=>{
   if(event.target.id==='joint-mode'){state.jointMode=event.target.value;state.activeJoint=null;state.formDirty=false;render({preserveScroll:true});}
 });
 document.addEventListener('input',event=>{
-  retrievalUI.input(event);
+  if(event.target.dataset?.rtField||event.target.dataset?.rtGroup){if(event.type==='input'&&event.target.tagName==='SELECT')return;retrievalUI.input(event);return;}
+  graphUI.input?.(event);
+  if(['retrieval-layer','neighbor-focus','neighbor-target-layer'].includes(event.target.id)){state.retrievalTransferred=false;retrievalUI.invalidate('hybrid:'+state.scenario);}
+  if(event.target.id==='retrieval-layer')state.retrievalLayer=event.target.value;
   if(event.target.id==='neighbor-focus'){state.neighborFocus=event.target.value;invalidateNeighborResult();}
   if(event.target.id==='neighbor-target-layer'){state.neighborTargetLayer=event.target.value;invalidateNeighborResult();}
   if(event.target.id==='op-log-query'){state.opLogQuery=event.target.value;}
@@ -850,8 +834,8 @@ const usersUI=createUsersUI({modal,toast,refresh:refreshWorkspace,getUser:()=>cu
 const ingestionUI=createIngestionUI({getContext:()=>({projectId:state.projectId,wellId:state.wellId,block:currentProject().block,canData:permitted('data'),canImport:permitted('import'),route:route()}),repaint:render,refresh:refreshWorkspace,modal,toast,go,constructionSelector:id=>ontologyUI.constructionSelector(id),selectAsset:asset=>{state.wellId=asset.wellId;state.selectedType=asset.objectType;state.selectedAssetId=asset.id;state.expanded.add(asset.wellId);}});
 const ontologyUI=createOntologyUI({getContext:()=>({projectId:state.projectId,canOntology:permitted('ontology'),canConstruction:permitted('construction'),assets:getAssets()}),repaint:render,modal,toast,go});
 const constructionUI=createConstructionUI({getContext:()=>({projectId:state.projectId,wellId:state.wellId,canConstruction:permitted('construction'),route:route()}),repaint:render,modal,toast,go});
-const retrievalUI=createRetrievalUI({getContext:()=>({projectId:state.projectId}),repaint:render,toast,modal,go});
-const graphUI=createGraphUI({getContext:()=>({projectId:state.projectId,wellId:state.wellId,selectedType:state.selectedType,canGraph:permitted('graph')}),repaint:render,modal,toast,go,openAsset:id=>ingestionUI.open(id),onSelect:context=>{if(context.wellId){if(state.wellId!==context.wellId){state.graphReferenceWellId='';state.neighborTargetLayer='';}state.wellId=context.wellId;state.expanded.add(context.wellId);}state.selectedType=objectTypes.some(t=>t.id===context.type)?context.type:'well';state.selectedAssetId='';state.activeResult=null;},onContext:context=>{if(context.nodes)retrievalUI.fromGraph(context);if(context.wellId){if(state.wellId!==context.wellId)state.neighborTargetLayer='';state.wellId=context.wellId;state.expanded.add(context.wellId);}state.selectedType=objectTypes.some(t=>t.id===context.type)?context.type:'well';state.selectedAssetId='';state.graphReferenceWellId=context.referenceWellId||'';if(context.referenceWellId&&context.referenceWellId!==state.wellId)state.referenceWellId=context.referenceWellId;state.activeResult=null;}});
+const retrievalUI=createRetrievalUI({getContext:()=>({projectId:state.projectId}),getQuery:key=>({scenario:state.scenario,targetWellId:state.wellId,referenceWellId:state.scenario==='strata'?referenceWell().id:'',wellIds:state.scenario==='strata'?[...new Set([state.wellId,referenceWell().id])]:[],layer:state.scenario==='strata'?state.retrievalLayer:state.neighborTargetLayer,question:state.scenario==='neighbor'?state.neighborFocus:'',...(state.scenario==='neighbor'?{operation:{action:'neighbor',input:{targetWellId:state.wellId,radius:state.neighborRadius}}}:{})}),onTransfer:()=>{state.retrievalTransferred=true;},onSuggest:suggestion=>{state.retrievalTransferred=false;if(suggestion.wellIds[0])state.wellId=suggestion.wellIds[0];if(state.scenario==='strata'){if(suggestion.wellIds[1])state.referenceWellId=suggestion.wellIds[1];state.retrievalLayer=suggestion.layer;}else state.neighborTargetLayer=suggestion.layer;},repaint:render,toast,modal,go});
+const graphUI=createGraphUI({getContext:()=>({projectId:state.projectId,wellId:state.wellId,selectedType:state.selectedType,canGraph:permitted('graph')}),retrieval:retrievalUI,repaint:render,modal,toast,go,openAsset:id=>ingestionUI.open(id),onSelect:context=>{if(context.wellId){if(state.wellId!==context.wellId){state.graphReferenceWellId='';state.neighborTargetLayer='';}state.wellId=context.wellId;state.expanded.add(context.wellId);}state.selectedType=objectTypes.some(t=>t.id===context.type)?context.type:'well';state.selectedAssetId='';state.activeResult=null;},onContext:context=>{if(context.nodes)retrievalUI.fromGraph(context);if(context.wellId){if(state.wellId!==context.wellId)state.neighborTargetLayer='';state.wellId=context.wellId;state.expanded.add(context.wellId);}state.selectedType=objectTypes.some(t=>t.id===context.type)?context.type:'well';state.selectedAssetId='';state.graphReferenceWellId=context.referenceWellId||'';if(context.referenceWellId&&context.referenceWellId!==state.wellId)state.referenceWellId=context.referenceWellId;state.activeResult=null;}});
 document.addEventListener('keydown',event=>{if((event.key==='Enter'||event.key===' ')&&event.target.matches('.gm-canvas [data-gm]')){event.preventDefault();event.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));}});
 document.addEventListener('dragstart',event=>ontologyUI.dragstart(event));
 document.addEventListener('dragover',event=>{if(event.target.closest('.onto-canvas'))event.preventDefault();});
@@ -893,7 +877,7 @@ async function handleAuthAction(event){const control=event.target.closest('[data
 window.addEventListener('session-expired',()=>clearSession('登录已失效或账号已停用，请重新登录。'));
 window.addEventListener('hashchange',async()=>{if(currentUser&&['graph','retrieval'].includes(route()))await retrievalUI.load();$('dialog')?.close();if(currentUser&&route()==='users')await usersUI.load();if(currentUser&&route()==='construction')await constructionUI.load();if(currentUser&&permitted('graph')&&['graph','retrieval'].includes(route()))await graphUI.load();render();});
 window.addEventListener('focus',async()=>{if(!currentUser)return;try{await refreshWorkspace();if(['graph','retrieval'].includes(route()))await retrievalUI.load();if(permitted('graph')&&['graph','retrieval'].includes(route()))await graphUI.load();}catch(error){if(error.status!==401)toast(error.message);}});
-async function start(){render();try{await refreshWorkspace();if(route()==='users')await usersUI.load();authLoading=false;render();}catch(error){if(error.status===401)clearSession();else {authLoading=false;clearSession('无法连接服务，请确认本机服务已启动后刷新。');}}}
+async function start(){render();try{await refreshWorkspace();if(['graph','retrieval'].includes(route()))await retrievalUI.load();if(route()==='users')await usersUI.load();authLoading=false;render();}catch(error){if(error.status===401)clearSession();else {authLoading=false;clearSession('无法连接服务，请确认本机服务已启动后刷新。');}}}
 start();
 
 // Recheck active evidence while the page remains open; no model calls are made.

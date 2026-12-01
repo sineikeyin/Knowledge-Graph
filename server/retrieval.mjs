@@ -2,13 +2,17 @@ import {createHash,randomUUID} from 'node:crypto';
 import {modelInput} from './retrieval-model.mjs';
 import {activeUser,can,fault,requirePermission} from '../src/access-model.js';
 import {gmRetrievalView} from '../src/graph-model.js';
+import {normalizeOperation,operationView,runOperation,evaluateRetrievalRules} from './retrieval-operations.mjs';
 
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const assert=(ok,message)=>{if(!ok)fault(message);};
 const text=(x,max=200)=>{assert(x===undefined||typeof x==='string','查询文本格式无效。');assert((x||'').length<=max,'查询文本过长。');return (x||'').trim();};
-const list=x=>{assert(x===undefined||Array.isArray(x)&&x.length<=100&&x.every(v=>typeof v==='string'&&v.length<=100),'查询列表无效。');return [...new Set(x||[])].sort();};
+const list=x=>{assert(x===undefined||Array.isArray(x)&&x.length<=200&&x.every(v=>typeof v==='string'&&v.length<=200),'查询列表无效。');return [...new Set(x||[])].sort();};
 export function normalizeQuery(body){
   const q={projectId:text(body.projectId),dataset:body.dataset||'published',wellIds:list(body.wellIds),objectTypes:list(body.objectTypes),relationTypes:list(body.relationTypes),layer:text(body.layer),keyword:text(body.keyword),question:text(body.question,4000),depthType:text(body.depthType),datum:text(body.datum),hops:Number(body.hops??1),limit:Number(body.limit??50)};
+  q.operation=normalizeOperation(body.operation);q.scenario=body.scenario||'';q.targetWellId=text(body.targetWellId);q.referenceWellId=text(body.referenceWellId);q.nodeIds=list(body.nodeIds);q.selectionNodeIds=body.selectionNodeIds==null?null:list(body.selectionNodeIds);
+  assert(['','strata','neighbor'].includes(q.scenario),'业务场景无效。');
+  assert(q.operation?.action!=='history'||q.dataset==='published','历史差异仅查询正式知识。');
   assert(q.projectId&&['published','demo'].includes(q.dataset),'请选择项目和有效知识范围。');
   assert(Number.isInteger(q.hops)&&q.hops>=0&&q.hops<=3&&Number.isInteger(q.limit)&&q.limit>=1&&q.limit<=200,'扩展层数限 0–3，结果上限限 1–200。');
   q.minDepth=body.minDepth===''||body.minDepth==null?null:Number(body.minDepth);q.maxDepth=body.maxDepth===''||body.maxDepth==null?null:Number(body.maxDepth);
@@ -17,27 +21,33 @@ export function normalizeQuery(body){
 }
 export function retrieve(db,user,body){
   const conditions=normalizeQuery(body),q=conditions;
-  const view=gmRetrievalView(db,user,q.projectId,q.dataset);
+  const view=operationView(db,user,q,gmRetrievalView(db,user,q.projectId,q.dataset));
   assert(q.wellIds.every(id=>view.wells.some(w=>w.id===id)),'所选井不存在或无权访问。');
+  for(const id of [q.targetWellId,q.referenceWellId].filter(Boolean))assert(view.wells.some(w=>w.id===id),'目标井或参考井不可访问。');
   // Authorization precedes all matching, ranking and traversal.
   const scoped=view.nodes.filter(n=>!q.wellIds.length||q.wellIds.includes(n.wellId)),scopedIds=new Set(scoped.map(n=>n.id));
-  const eligibleEdges=view.edges.filter(e=>scopedIds.has(e.subjectId)&&scopedIds.has(e.objectId)&&(!q.relationTypes.length||q.relationTypes.includes(e.typeId)));
+  const operationRelation=['paths','algorithm'].includes(q.operation?.action)?q.operation.input.relation:null;
+  const eligibleEdges=view.edges.filter(e=>scopedIds.has(e.subjectId)&&scopedIds.has(e.objectId)&&(!q.relationTypes.length||q.relationTypes.includes(e.typeId))&&(!operationRelation||operationRelation==='all'||e.typeId===operationRelation));
+  const operationResult=runOperation(db,user,q,view,scoped,eligibleEdges),operationIds=operationResult?new Set(operationResult.nodeIds):null;
   const matches=[];
   for(const n of scoped){
     const v=n.value||{},reasons=[];
+    if(q.nodeIds.length&&!q.nodeIds.includes(n.id)||operationIds&&!operationIds.has(n.id))continue;
     if(q.objectTypes.length&&!q.objectTypes.includes(n.typeId))continue;
     if(q.layer&&String(v.layer||v.standardName||'').toLowerCase()!==q.layer.toLowerCase())continue;
     if(q.keyword&&!`${n.name} ${JSON.stringify(v)}`.toLowerCase().includes(q.keyword.toLowerCase()))continue;
     if(q.relationTypes.length&&!eligibleEdges.some(e=>e.subjectId===n.id||e.objectId===n.id))continue;
     if(q.minDepth!==null||q.maxDepth!==null){const top=v.top??v.depth,bottom=v.bottom??v.depth;if((v.depthType||n.evidence?.depthType)!==q.depthType||(v.datum||n.evidence?.datum)!==q.datum||!Number.isFinite(top)||!Number.isFinite(bottom)||bottom<(q.minDepth??0)||top>(q.maxDepth??1e6))continue;reasons.push('同深度基准范围相交');}
     if(q.keyword)reasons.push('名称／属性关键词匹配');if(q.layer)reasons.push('层位精确匹配');if(q.objectTypes.length)reasons.push('对象类型匹配');if(q.relationTypes.length)reasons.push('具有指定关联');if(q.wellIds.length)reasons.push('所选授权井');
+    if(operationResult)reasons.push('本页业务查询命中');
     matches.push({nodeId:n.id,reasons:reasons.length?reasons:['当前授权范围'],score:reasons.length});
   }
   matches.sort((a,b)=>b.score-a.score||a.nodeId.localeCompare(b.nodeId));
   const directHits=matches.slice(0,q.limit),ids=new Set(directHits.map(m=>m.nodeId));let truncated=matches.length>q.limit,frontier=[...ids];
   for(let hop=0;hop<q.hops&&frontier.length;hop++){const next=[];for(const e of eligibleEdges){if(!frontier.includes(e.subjectId)&&!frontier.includes(e.objectId))continue;for(const id of [e.subjectId,e.objectId])if(!ids.has(id)){if(ids.size>=q.limit){truncated=true;continue;}ids.add(id);next.push(id);}}frontier=next;}
+  if(q.selectionNodeIds!==null)for(const id of ids)if(!q.selectionNodeIds.includes(id))ids.delete(id);
   const nodes=scoped.filter(n=>ids.has(n.id)).sort((a,b)=>a.id.localeCompare(b.id));
-  const allEdges=eligibleEdges.filter(e=>ids.has(e.subjectId)&&ids.has(e.objectId));if(allEdges.length>400)truncated=true;const edges=allEdges.slice(0,400);
+  const allEdges=eligibleEdges.filter(e=>ids.has(e.subjectId)&&ids.has(e.objectId)&&(!operationResult?.edgeIds||operationResult.edgeIds.includes(e.id)));if(allEdges.length>400)truncated=true;const edges=allEdges.slice(0,400);
   const evidence=[...nodes,...edges.filter(e=>!e.computed)].map(n=>({id:`EV:${n.id}`,nodeIds:n.kind==='entity'?[n.id]:[n.subjectId,n.objectId],edgeIds:n.kind==='relation'?[n.id]:[],publicationId:n.publicationId,ontologyVersionId:n.ontologyVersionId,...n.evidence}));
   for(const n of nodes)n.evidenceIds=[`EV:${n.id}`];for(const e of edges)e.evidenceIds=e.computed?e.sourceRefs.map(id=>`EV:${id}`):[`EV:${e.id}`];
   const missing=[],comparisons=[],strata=nodes.filter(n=>n.typeId==='stratum');
@@ -48,8 +58,18 @@ export function retrieve(db,user,body){
     const comparable=Boolean(av.layer&&av.layer===bv.layer&&Number.isFinite(av.thickness)&&Number.isFinite(bv.thickness)&&av.thickness>=0&&bv.thickness>=0&&unit(a)==='m'&&unit(b)==='m'&&(av.depthType||a.evidence?.depthType)&&(av.depthType||a.evidence?.depthType)===(bv.depthType||b.evidence?.depthType)&&(av.datum||a.evidence?.datum)&&(av.datum||a.evidence?.datum)===(bv.datum||b.evidence?.datum));
     comparisons.push({nodeIds:[a.id,b.id],evidenceIds:[`EV:${a.id}`,`EV:${b.id}`],values:[av.thickness??null,bv.thickness??null],comparable,unit:'m',...(comparable?{difference:Math.round(Math.abs(av.thickness-bv.thickness)*1e9)/1e9}:{reason:'层位、厚度、单位或深度基准缺失／不一致，无法比较'})});
   }
+  if(q.scenario)for(const c of comparisons.filter(c=>c.comparable)){if(edges.length>=400){truncated=true;break;}edges.push({id:`comparison:${c.nodeIds.join(':')}`,kind:'relation',typeId:'comparable_stratum',typeName:'同名层位对比',subjectId:c.nodeIds[0],objectId:c.nodeIds[1],computed:true,reason:'同名层位、单位与深度基准一致的程序对比，非发布关系或因果证据',evidenceIds:c.evidenceIds,sourceRefs:c.nodeIds});}
   const permissionVersion=hash({user,roles:db.roles,members:db.members,grants:db.grants,assets:db.assets.map(a=>[a.id,a.demo,a.projectId,a.wellId]),permissionVersion:db.construction?.permissionVersion});
   const result={conditions,graphVersion:view.version,revision:view.revision,permissionVersion,directHits,nodes,edges,evidence,comparisons,missing,truncated,totalHits:matches.length,method:'关键词／属性／关系检索',summary:nodes.length?`直接命中 ${directHits.length} 个对象，局部图谱 ${nodes.length} 个对象、${edges.length} 条关系；可比厚度 ${comparisons.filter(c=>c.comparable).length} 组。关系路径不代表因果。`:'无检索证据：当前条件下没有可访问的已审核发布知识。',wells:view.wells,canConfigure:can(db,user,'manage')};
+  result.directHits=directHits.filter(h=>ids.has(h.nodeId));
+  if(operationResult){
+    const wells=new Set(nodes.map(n=>n.wellId));
+    if(['algorithm','similar'].includes(q.operation.action)||q.selectionNodeIds!==null&&['spatial','neighbor'].includes(q.operation.action))result.operationResult=runOperation(db,user,q,view,nodes,edges);
+    else result.operationResult={...operationResult,nodeIds:operationResult.nodeIds.filter(id=>ids.has(id)),...(operationResult.paths?{paths:operationResult.paths.filter(p=>p.nodes.every(id=>ids.has(id)))}:{}),...(operationResult.rows?{rows:operationResult.rows.filter(row=>row.wellId?wells.has(row.wellId):[row.before,row.after].filter(Boolean).some(n=>ids.has(n.id)||ids.has(n.subjectId)&&ids.has(n.objectId))).map(row=>row.nodeIds?{...row,nodeIds:row.nodeIds.filter(id=>ids.has(id)),targetNodeIds:(row.targetNodeIds||[]).filter(id=>ids.has(id))}:row)}:{})};
+  }
+  result.ruleEvaluations=evaluateRetrievalRules(db,q,result);
+  if(q.selectionNodeIds!==null&&q.operation?.action==='history')result.operationResult.rows=result.operationResult.rows.map(row=>{const allowed=n=>n&&(n.kind==='entity'?ids.has(n.id):ids.has(n.subjectId)&&ids.has(n.objectId));return {...row,before:allowed(row.before)?row.before:null,after:allowed(row.after)?row.after:null};});
+  if(truncated)result.missing.push('结果或比较已截断；图形、程序汇总和模型分析仅覆盖本次保留对象。');
   result.fingerprint=hash(result);return result;
 }
 
@@ -59,6 +79,7 @@ export function createRetrieval({getDb,model}){
   const current=(user,id)=>{const entry=queries.get(id);if(!entry||entry.userId!==user.id||Date.now()>entry.expires)fault('查询已失效，请重新检索。',409);const db=getDb();const result=retrieve(db,activeUser(db,user.id),entry.result.conditions);if(result.fingerprint!==entry.result.fingerprint)fault('图版本或权限已变化，请重新检索。',409);return entry;};
   return {async handle({req,url,user,body,send}){
     if(!url.pathname.startsWith('/api/retrieval'))return false;
+    if(url.pathname==='/api/retrieval/status'&&req.method==='GET'){requirePermission(getDb(),user,'graph',url.searchParams.get('projectId'));const s=model.status();send(200,{configured:s.configured,model:s.model,mask:s.mask,canConfigure:can(getDb(),user,'manage')});return true;}
     if(url.pathname.startsWith('/api/retrieval/model')){
       requirePermission(getDb(),user,'manage');
       if(url.pathname==='/api/retrieval/model'&&req.method==='GET'){send(200,model.status());return true;}
@@ -74,6 +95,10 @@ export function createRetrieval({getDb,model}){
       const response={...result,queryId};queries.set(queryId,{userId:user.id,expires:Date.now()+15*60*1000,result:response});send(200,response);return true;
     }
     if(url.pathname==='/api/retrieval/validate'){const entry=current(user,body.queryId);send(200,{valid:true,fingerprint:entry.result.fingerprint});return true;}
+    if(url.pathname==='/api/retrieval/select'){
+      const entry=current(user,body.queryId),ids=list(body.nodeIds),allowed=new Set(entry.result.nodes.map(n=>n.id));assert(ids.every(id=>allowed.has(id)),'只能选择本次查询中的授权对象。');
+      const result=retrieve(getDb(),user,{...entry.result.conditions,selectionNodeIds:ids}),queryId=randomUUID();queries.set(queryId,{userId:user.id,expires:Date.now()+15*60*1000,result:{...result,queryId}});send(200,{...result,queryId});return true;
+    }
     if(url.pathname==='/api/retrieval/record'){
       const entry=current(user,body.queryId);assert(entry.analysis?.status==='succeeded','尚无通过引用校验的真实接口分析。');
       const input=modelInput(entry.result),aliases=new Map();let sequence=0;const anonymous=id=>{if(!aliases.has(id))aliases.set(id,`REF-${++sequence}`);return aliases.get(id);};

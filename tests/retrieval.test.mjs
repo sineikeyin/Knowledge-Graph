@@ -13,7 +13,8 @@ import {ingRecordUpload,ingSetParsed,ingMutation} from '../src/ingestion-model.j
 import {ingParse} from '../src/ingestion-core.js';
 import {ontoEnsure,ontoMutation} from '../src/ontology-model.js';
 import {kcEnsure,kcMutation,kcDetail,kcAdvance} from '../src/construction-model.js';
-import {gmEnsure,gmVersion} from '../src/graph-model.js';
+import {gmEnsure,gmVersion,gmDashboard,gmQuery,gmMutation} from '../src/graph-model.js';
+import {gmTypes,gmAlgorithms} from '../src/graph-core.js';
 import {retrieve,createRetrieval,normalizeQuery} from '../server/retrieval.mjs';
 import {createModelService,modelRequest,validateEndpoint,publicAddress,validateAnalysis,modelInput} from '../server/retrieval-model.mjs';
 import {createApp} from '../server/app.mjs';
@@ -122,17 +123,63 @@ test('真实HTTP隔离服务验证后端配置、请求链、错误Key、超时�
   }finally{if(server?.listening)await new Promise(resolve=>server.close(resolve));if(upstream?.listening)await new Promise(resolve=>upstream.close(resolve));assert.ok(path.resolve(dir).startsWith(path.join(root,'tests')+path.sep));await fs.rm(dir,{recursive:true,force:true});}
 });
 
-test('引用交互定位对象和原文；条件编辑立即失效，模式关闭不发出分析调用',async()=>{
-  const f=fixture(),r={...retrieve(f.db,f.admin,f.q),queryId:'test-query'},calls=[],elements=new Map();let page='',scrolls=0;
-  for(const n of r.nodes)elements.set('rt-node-'+n.id,{open:false,scrollIntoView(){scrolls++;}});for(const e of r.evidence)elements.set('rt-evidence-'+e.id,{open:false});
+test('各图谱业务操作使用自身条件生成局部图谱及程序结果，而非追加通用查询',()=>{
+  const {db,admin,q}=fixture(),view=gmDashboard(db,admin,'p1'),from=view.nodes.find(n=>n.typeId==='stratum'),to=view.nodes.find(n=>n.wellId===from.wellId&&n.typeId==='well');
+  const paths=retrieve(db,admin,{...q,objectTypes:[],hops:0,operation:{action:'paths',input:{start:from.id,end:to.id,maxHops:3,directed:false,relation:'all'}}});
+  assert.ok(paths.operationResult.paths.length);assert.ok(paths.nodes.every(n=>paths.operationResult.paths.some(p=>p.nodes.includes(n.id))));assert.ok(paths.edges.every(e=>paths.operationResult.edgeIds.includes(e.id)));
+  const similar=retrieve(db,admin,{...q,objectTypes:[],hops:0,operation:{action:'similar',input:{targetWellId:'w1',weights:{layer:.4,curve:.35,engineering:.25}}}});assert.equal(similar.operationResult.rows.length,1);assert.equal(similar.operationResult.rows[0].wellId,'w2');assert.equal(similar.operationResult.rows[0].score,1);assert.ok(similar.operationResult.rows[0].evidenceIds.every(id=>similar.evidence.some(e=>e.id===id)));
+  const algorithm=retrieve(db,admin,{...q,objectTypes:[],hops:0,operation:{action:'algorithm',input:{algorithm:'components',relation:'all',iterations:20}}});assert.ok(algorithm.operationResult.rows.length);assert.equal(algorithm.operationResult.rows.reduce((sum,row)=>sum+row.count,0),algorithm.nodes.length);
+  assert.throws(()=>retrieve(db,db.users[3],{...q,wellIds:['w1'],objectTypes:[],operation:{action:'algorithm',input:{algorithm:'components'}}}),/无权/);
+  const versions=db.graph.versions.filter(v=>v.projectId==='p1');const history=retrieve(db,admin,{projectId:'p1',hops:0,operation:{action:'history',input:{beforeId:versions[0].id,afterId:versions.at(-1).id}}});assert.ok(history.operationResult.rows.length);assert.ok(history.nodes.every(n=>history.operationResult.nodeIds.includes(n.id)));
+});
+
+test('地层对比结合真实计算与规则门槛，邻井缺失坐标不冒充距离，超出半径明确排除',()=>{
+  const {db,admin,q,a,b}=fixture();let r=retrieve(db,admin,{...q,scenario:'strata',targetWellId:'w1',referenceWellId:'w2'});assert.equal(r.ruleEvaluations[0].status,'no_rule');assert.match(r.ruleEvaluations[0].title,/专家确认/);assert.ok(r.edges.some(e=>e.typeId==='comparable_stratum'&&e.computed));
+  db.rule={...db.rule,status:'published',expertApproved:true,source:'隔离专家规则发布记录'};r=retrieve(db,admin,{...q,scenario:'strata',targetWellId:'w1',referenceWellId:'w2'});assert.equal(r.ruleEvaluations[0].difference,2);assert.equal(r.ruleEvaluations[0].status,'not_triggered');
+  const neighbor={...q,scenario:'neighbor',targetWellId:'w1',objectTypes:[],operation:{action:'neighbor',input:{targetWellId:'w1',radius:3}}};r=retrieve(db,admin,neighbor);assert.equal(r.operationResult.rows[0].distance,null);assert.equal(r.operationResult.rows[0].withinRange,false);assert.match(r.operationResult.message,/缺少/);
+  db.graph.spatial.push({id:'coord1',projectId:'p1',wellId:'w1',assetId:a.assetId,kind:'well',name:'目标坐标',x:0,y:0,crs:'local',frame:'TEST',source:'隔离登记坐标'},{id:'coord2',projectId:'p1',wellId:'w2',assetId:b.assetId,kind:'well',name:'参考坐标',x:1000,y:0,crs:'local',frame:'TEST',source:'隔离登记坐标'});
+  r=retrieve(db,admin,neighbor);assert.equal(r.operationResult.rows[0].distance,1);assert.equal(r.operationResult.rows[0].withinRange,true);
+  const spatial=retrieve(db,admin,{...q,objectTypes:[],hops:0,operation:{action:'spatial',input:{targetId:'coord1',radius:2000,crs:'local',frame:'TEST'}}});assert.equal(spatial.operationResult.rows[0].distance,1000);assert.ok(spatial.nodes.some(n=>n.wellId==='w2'));
+  db.graph.spatial[1].x=4000;r=retrieve(db,admin,neighbor);assert.equal(r.operationResult.rows.length,0);assert.equal(r.operationResult.excluded.length,1);assert.ok(r.nodes.every(n=>n.wellId==='w1'));
+});
+
+test('勾选片段由后端生成固定子查询，禁止越界，分析输入仅含所选对象及程序值',async()=>{
+  const {db,admin,q}=fixture();const service=createRetrieval({getDb:()=>db,model:{status:()=>({configured:false})}}),r=await route(service,admin,'search',q),ids=r.nodes.filter(n=>n.wellId==='w1').map(n=>n.id);
+  const selected=await route(service,admin,'select',{queryId:r.queryId,nodeIds:ids});assert.ok(selected.nodes.every(n=>n.wellId==='w1'));assert.equal(selected.comparisons.length,0);assert.equal(modelInput(selected).nodes.some(n=>n.wellId==='w2'),false);
+  await assert.rejects(()=>route(service,admin,'select',{queryId:r.queryId,nodeIds:['made-up']}),/只能选择/);
+  const empty=await route(service,admin,'select',{queryId:r.queryId,nodeIds:[]});assert.equal(empty.nodes.length,0);assert.equal(empty.evidence.length,0);
+});
+
+test('保留原场景及页签排版，片段选择、引用定位和模型自动／关闭模式共同工作',async()=>{
+  const f=fixture(),calls=[],modelInputs=[];let dialog='',scrolls=0,configured=true;
+  const service=createRetrieval({getDb:()=>f.db,model:{status:()=>({configured,model:'test-model'}),analyze:async r=>{modelInputs.push(modelInput(r));return {status:'succeeded',model:'test-model',sections:validOutput(r)};}}});
+  const api=async(url,body)=>{calls.push(url);if(url.startsWith('/retrieval/status'))return {configured,model:'test-model',canConfigure:true};return route(service,f.admin,url.split('/').at(-1),body);};
   const source=(await fs.readFile(path.join(root,'src/retrieval.js'),'utf8')).replace(/^import .+;\r?\n/gm,'').replace(/^export /gm,'');
-  const context=vm.createContext({api:async(url,body)=>{calls.push(url);return r;},offlineMode:false,gmTypes:{stratum:'地层'},FormData:class{constructor(form){this.data=form.values;}*[Symbol.iterator](){yield* Object.entries(this.data).filter(([k])=>k!=='wellIds');for(const id of this.data.wellIds||[])yield ['wellIds',id];}getAll(k){return this.data[k]||[];}},document:{querySelectorAll:()=>[],getElementById:id=>elements.get(id)},console});
-  vm.runInContext(source,context);context.r=r;vm.runInContext(`var ui=createRetrievalUI({getContext:()=>({projectId:'p1'}),repaint(){},toast(){},modal(){},go(){}});`,context);
-  await vm.runInContext('ui.fromGraph({nodes:r.nodes,dataset:"published"})',context);
-  const evidence=r.comparisons[0].evidenceIds[0];context.eid=evidence;
-  await vm.runInContext('ui.click({target:{closest:()=>({dataset:{rt:"cite",id:eid}})}})',context);
-  assert.equal(elements.get('rt-evidence-'+evidence).open,true);assert.ok(scrolls>0);
-  const html=vm.runInContext('ui.html()',context);assert.match(html,/未调用模型/);assert.ok(!calls.includes('/retrieval/analyze'));
-  vm.runInContext('ui.input({target:{form:{id:"rt-query",values:{dataset:"published",wellIds:["w1"],hops:1,limit:50,mode:"graph",question:"新问题"}}}})',context);
-  assert.match(vm.runInContext('ui.html()',context),/查询条件已变化/);assert.ok(!vm.runInContext('ui.html()',context).includes('test-query'));
+  const context=vm.createContext({api,offlineMode:false,gmTypes,URLSearchParams,document:{querySelectorAll:()=>[],getElementById:()=>({scrollIntoView(){scrolls++;}})},console});
+  vm.runInContext(source,context);context.q=f.q;context.project='p1';context.capture=x=>{dialog=x;};
+  vm.runInContext(`var ui=createRetrievalUI({getContext:()=>({projectId:project}),getQuery:()=>q,repaint(){},toast(){},modal:(title,html)=>capture(title+html),go(){}});`,context);
+  await vm.runInContext('ui.load();',context);await vm.runInContext('ui.search("hybrid:strata")',context);assert.equal(modelInputs.length,0);
+  let html=vm.runInContext('ui.resultHtml("hybrid:strata")',context);assert.match(html,/选择知识片段/);assert.match(html,/本次检索的关联图/);assert.match(html,/属性对比/);assert.match(html,/原始资料与证据/);assert.ok(!html.includes('id="rt-query"'));
+  await vm.runInContext('ui.analyze("hybrid:strata")',context);assert.equal(modelInputs.length,1,vm.runInContext('ui.resultHtml("hybrid:strata")',context));assert.equal(modelInputs[0].computed[0].difference,2);
+  context.eid=modelInputs[0].computed[0].evidenceIds[0];await vm.runInContext('ui.click({target:{closest:()=>({dataset:{rt:"cite",key:"hybrid:strata",id:eid}})}})',context);assert.match(dialog,/第 2 行/);assert.match(dialog,/原始证据/);assert.ok(scrolls>0);
+  vm.runInContext('ui.input({target:{dataset:{rtField:"mode",key:"hybrid:strata"},value:"graph"}})',context);await vm.runInContext('ui.analyze("hybrid:strata")',context);assert.equal(modelInputs.length,1);assert.match(vm.runInContext('ui.resultHtml("hybrid:strata")',context),/未调用模型/);
+  vm.runInContext('ui.input({target:{dataset:{rtGroup:"w2",key:"hybrid:strata"},checked:false}})',context);await vm.runInContext('ui.analyze("hybrid:strata")',context);assert.match(vm.runInContext('ui.resultHtml("hybrid:strata")',context),/已选 1 个片段/);assert.ok(!vm.runInContext('ui.resultHtml("hybrid:strata")',context).includes('绝对差值 2 m'));
+  vm.runInContext('ui.input({target:{dataset:{rtField:"question",key:"hybrid:strata"},value:"新问题"}})',context);assert.match(vm.runInContext('ui.resultHtml("hybrid:strata")',context),/条件已更新/);
+  context.project='p2';assert.ok(!vm.runInContext('ui.resultHtml("hybrid:strata")',context).includes('绝对差值 2 m'));
+  const main=await fs.readFile(path.join(root,'src/main.js'),'utf8');assert.match(main,/if\(page==='graph'\) return graphUI.html\(\)/);assert.match(main,/if\(page==='retrieval'\) return retrievalHtml\(\)/);assert.ok(!main.includes('retrievalUI.html({management:true})+graphUI.html()'));
+  context.inputState={scenario:'strata',wellId:'w1',retrievalLayer:'',retrievalTransferred:false};context.pageWells=[{id:'w1',name:'目标井'},{id:'w2',name:'参考井'}];
+  html=vm.runInContext('renderHybridRetrieval({state:inputState,wells:pageWells,referenceWellId:"w2",heading:()=>"<h1>资料检索</h1>",scenarioSwitcher:()=>"场景选择",referenceField:()=>"<select id=reference-well></select>",icon:()=>"",ui})',context);assert.match(html,/场景选择/);assert.match(html,/analysis-well/);assert.match(html,/reference-well/);assert.match(html,/analysis-context/);
+});
+
+test('图谱页面在原检索页签内绑定结果图及分析，快照页保持原样',async()=>{
+  const f=fixture(),requests=[],bindings=[];
+  const source=(await fs.readFile(path.join(root,'src/graph.js'),'utf8')).replace(/^import .+;\r?\n/gm,'').replace(/^export /gm,'');
+  const context=vm.createContext({api:async(url,body)=>{requests.push(url);if(url.startsWith('/graph?'))return gmDashboard(f.db,f.admin,'p1','published');return url.endsWith('/algorithm')?gmMutation(f.db,f.admin,'algorithm',body):gmQuery(f.db,f.admin,url.split('/').at(-1),body);},offlineMode:false,gmTypes,gmAlgorithms,URLSearchParams,FormData:class{constructor(form){this.values=form.values;}*[Symbol.iterator](){yield* Object.entries(this.values);}},document:{querySelector:()=>null},console});
+  context.bind=(key,q)=>{bindings.push({key,q});};vm.runInContext(source,context);
+  vm.runInContext(`var graph=createGraphUI({getContext:()=>({projectId:'p1',wellId:'w1',selectedType:'well',canGraph:true}),repaint(){},modal(){},toast(){},go(){},retrieval:{fields:key=>'<div data-test-options="'+key+'"></div>',resultHtml:key=>'<div data-test-result="'+key+'"></div>',search:async(key,q)=>bind(key,q),invalidate(){}}});`,context);
+  await vm.runInContext('graph.load()',context);for(const [tab,form]of [['paths','paths'],['spatial','spatial'],['similar','similar'],['algorithms','algorithm'],['history','history']]){context.tab=tab;await vm.runInContext('graph.click({target:{closest:()=>({dataset:{gm:"tab",id:tab}})}})',context);const html=vm.runInContext('graph.html()',context);assert.ok(html.includes('id="gm-'+form+'"'));assert.ok(html.includes('data-test-options="graph:'+tab+'"'));assert.ok(html.includes('data-test-result="graph:'+tab+'"'));assert.ok(html.indexOf('gm-tabs')<html.indexOf('data-test-options'));}
+  await vm.runInContext('graph.click({target:{closest:()=>({dataset:{gm:"tab",id:"snapshots"}})}})',context);assert.ok(!vm.runInContext('graph.html()',context).includes('data-test-result'));
+  context.values={projectId:'p1',dataset:'published',targetWellId:'w1',layer:'0.4',curve:'0.35',engineering:'0.25'};
+  await vm.runInContext('graph.submit({preventDefault(){},target:{id:"gm-similar",values}})',context);assert.equal(bindings.at(-1).key,'graph:similar');assert.deepEqual(JSON.parse(JSON.stringify(bindings.at(-1).q.operation.input.weights)),{layer:.4,curve:.35,engineering:.25});
+  context.values={projectId:'p1',dataset:'published',algorithm:'components',relation:'all',wellId:'w1',nodeId:'',iterations:'20'};await vm.runInContext('graph.submit({preventDefault(){},target:{id:"gm-algorithm",values}})',context);assert.equal(bindings.at(-1).key,'graph:algorithms');assert.equal(bindings.at(-1).q.operation.action,'algorithm');assert.ok(requests.includes('/graph/algorithm'));
 });

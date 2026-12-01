@@ -2,12 +2,12 @@
   "validationKind": "isolated-real-HTTP-test-service",
   "externalModelValidated": false,
   "protocol": "OpenAI-compatible Chat Completions JSON",
-  "queryId": "c1d1c55f-89d0-4223-8e12-0443c2e5c942",
+  "queryId": "d5d8346e-a0cd-4ba5-af37-5e6ea4ef3649",
   "graphVersion": "GV-73",
   "model": "isolated-http-test",
   "status": "succeeded",
-  "inputHash": "efe8ba379be4e1abdb14cdaf689f5c191d1dbf7ae41b23a73958868c89364699",
-  "createdAt": "2026-12-01T03:19:05.651Z",
+  "inputHash": "5dde27b7a586abf0e4da8a1495082969523fcf252f89b922482b6a7161b58de5",
+  "createdAt": "2026-12-01T04:01:35.044Z",
   "notice": "脱敏校验记录：移除问题、原文、文件名、井名、密钥和接口地址；引用统一替换，数值保留。引用校验不保证模型结论正确。",
   "nodes": [
     {

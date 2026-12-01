@@ -71,18 +71,25 @@ export function gmSeedDemo(db,projectId){
   if(source)graph.demoSpatial.push({id:`demo-spatial:${projectId}:fault`,projectId,wellId:first,kind:'fault',name:'示例断层 F1（虚构）',x:600,y:-500,points:[{x:600,y:-500},{x:600,y:2000}],crs:'local',frame:`DEMO-${projectId}`,assetId:source.id,source:'虚构断层折线，单位 m',demo:true});graph.seededProjects.push(projectId);
 }
 function gmGetView(db,user,projectId,dataset,wellId){
+  if(dataset==='published'){const view=gmRetrievalView(db,user,projectId,dataset);if(wellId)gmWell(db,user,projectId,wellId);const nodes=view.nodes.filter(n=>!wellId||n.wellId===wellId),ids=new Set(nodes.map(n=>n.id));return {nodes,edges:view.edges.filter(e=>ids.has(e.subjectId)&&ids.has(e.objectId))};}
   let facts=gmRaw(db,projectId,dataset);if(wellId){gmWell(db,user,projectId,wellId);facts=facts.filter(f=>db.assets.find(a=>a.id===f.assetId)?.wellId===wellId);}return gmGraph(db,user,projectId,facts);
 }
 // Shared retrieval reads only released facts; synthetic fixtures never fill formal results.
-export function gmRetrievalView(db,user,projectId,dataset='published'){
+export function gmRetrievalView(db,user,projectId,dataset='published',versionId=''){
   gmScope(db,user,projectId);gmDataset({dataset});
   if(dataset==='demo')gmSeedDemo(db,projectId);
-  const facts=gmRaw(db,projectId,dataset).filter(f=>dataset==='demo'||(
+  const version=versionId?db.graph.versions.find(v=>v.id===versionId&&v.projectId===projectId):null;
+  if(versionId&&!version)fault('历史图版本不存在。',404);
+  const facts=(version?version.facts:gmRaw(db,projectId,dataset)).filter(f=>dataset==='demo'||(
     !f.demo&&!f.evidence?.demo&&!db.assets.find(a=>a.id===f.assetId)?.demo&&
     db.construction?.publications.some(p=>p.id===f.publicationId&&p.projectId===projectId&&p.factIds.includes(f.id))&&
     db.construction?.tasks.some(t=>t.id===f.taskId&&t.status==='published')
   ));
   return {...gmGraph(db,user,projectId,facts),version:db.graph.versions.filter(v=>v.projectId===projectId).at(-1)?.id||'',revision:gmRevision(db,projectId),wells:permittedWells(db,user,projectId).filter(id=>{try{gmWell(db,user,projectId,id);return true;}catch{return false;}}).map(id=>({id,name:db.wells.find(w=>w.id===id)?.short||id}))};
+}
+export function gmRetrievalSpatial(db,user,projectId,dataset){
+  gmScope(db,user,projectId);gmDataset({dataset});
+  return clone((dataset==='demo'?db.graph.demoSpatial:db.graph.spatial).filter(r=>r.projectId===projectId&&gmVisible(db,user,projectId,r)));
 }
 function gmCanReadAll(db,user,projectId,facts,action='view'){return facts.every(f=>gmVisible(db,user,projectId,f,action));}
 function gmAllowedRecord(db,user,projectId,item){return gmCanReadAll(db,user,projectId,item.facts)&&item.facts.every(f=>f.kind==='entity'||item.facts.some(n=>n.id===f.subjectId)&&item.facts.some(n=>n.id===f.objectId));}
