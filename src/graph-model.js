@@ -73,6 +73,17 @@ export function gmSeedDemo(db,projectId){
 function gmGetView(db,user,projectId,dataset,wellId){
   let facts=gmRaw(db,projectId,dataset);if(wellId){gmWell(db,user,projectId,wellId);facts=facts.filter(f=>db.assets.find(a=>a.id===f.assetId)?.wellId===wellId);}return gmGraph(db,user,projectId,facts);
 }
+// Shared retrieval reads only released facts; synthetic fixtures never fill formal results.
+export function gmRetrievalView(db,user,projectId,dataset='published'){
+  gmScope(db,user,projectId);gmDataset({dataset});
+  if(dataset==='demo')gmSeedDemo(db,projectId);
+  const facts=gmRaw(db,projectId,dataset).filter(f=>dataset==='demo'||(
+    !f.demo&&!f.evidence?.demo&&!db.assets.find(a=>a.id===f.assetId)?.demo&&
+    db.construction?.publications.some(p=>p.id===f.publicationId&&p.projectId===projectId&&p.factIds.includes(f.id))&&
+    db.construction?.tasks.some(t=>t.id===f.taskId&&t.status==='published')
+  ));
+  return {...gmGraph(db,user,projectId,facts),version:db.graph.versions.filter(v=>v.projectId===projectId).at(-1)?.id||'',revision:gmRevision(db,projectId),wells:permittedWells(db,user,projectId).filter(id=>{try{gmWell(db,user,projectId,id);return true;}catch{return false;}}).map(id=>({id,name:db.wells.find(w=>w.id===id)?.short||id}))};
+}
 function gmCanReadAll(db,user,projectId,facts,action='view'){return facts.every(f=>gmVisible(db,user,projectId,f,action));}
 function gmAllowedRecord(db,user,projectId,item){return gmCanReadAll(db,user,projectId,item.facts)&&item.facts.every(f=>f.kind==='entity'||item.facts.some(n=>n.id===f.subjectId)&&item.facts.some(n=>n.id===f.objectId));}
 export function gmDashboard(db,user,projectId,dataset='published'){

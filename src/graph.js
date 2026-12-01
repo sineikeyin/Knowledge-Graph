@@ -88,7 +88,7 @@ export function createGraphUI({getContext,repaint,modal,toast,go,onContext,onSel
   }
   async function mutate(action,body){if(busy)return;busy=true;const p=ctx().projectId;try{const data=await api('/graph/'+action,{...body,projectId:p});if(p!==ctx().projectId)return;close();await load();toast(action==='restore'?'快照已恢复，索引、缓存与关系完整性核查通过。':'记录已保存。');return data;}finally{busy=false;}}
   function transfer(nodes,description,referenceWellId,targetWellId){
-    close();transferred={projectId:ctx().projectId,dataset,revision:model.revision,nodeIds:nodes.map(n=>n.id),description,referenceWellId};const first=nodes.find(n=>n.wellId===targetWellId)||nodes[0];onContext?.({wellId:first?.wellId,type:first?.typeId,referenceWellId});selectionContext=contextKey();go('retrieval');
+    close();transferred={projectId:ctx().projectId,dataset,revision:model.revision,nodeIds:nodes.map(n=>n.id),description,referenceWellId};const first=nodes.find(n=>n.wellId===targetWellId)||nodes[0];onContext?.({wellId:first?.wellId,type:first?.typeId,referenceWellId,nodes,dataset});selectionContext=contextKey();go('retrieval');
   }
   function retrievalHtml(){
     syncSelection();

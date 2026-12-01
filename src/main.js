@@ -6,6 +6,7 @@ import {createIngestionUI} from './ingestion.js';
 import {createOntologyUI} from './ontology.js';
 import {createConstructionUI} from './construction.js';
 import {createGraphUI} from './graph.js';
+import {createRetrievalUI} from './retrieval.js';
 let projects=[],wells=[],initialTasks=[],authorizedAssets=[],allowedActions={},currentUser=null,authLoading=true,loginNotice='',sessionTimer;
 const permitted=(permission)=>['import','run','export','rule-edit'].includes(permission)?(allowedActions[state.wellId]||[]).includes(permission):currentUser?.permissions.includes('manage')||((projects.find(p=>p.id===state.projectId)?.permissions||currentUser?.permissions||[]).includes(permission));
 import {evaluateThicknessRule} from './rules.js';
@@ -128,6 +129,7 @@ function updateObjectSelection() {
   }
 }
 function propertiesHtml() {
+  if(['graph','retrieval'].includes(route()))return '<div class="pane-heading"><h2>检索对象属性与来源</h2></div><p class="gm-note">以本次检索结果中的对象属性、固定资料版本和原始证据为准。点击对象或分析引用查看详情。</p>';
   const asset=authorizedAssets.find(item=>item.id===state.selectedAssetId);
   if(asset)return `<div class="pane-heading"><h2>${icon('panel',16)}资料属性</h2>${badge(asset.type,'neutral')}</div><div class="property-name"><strong>${escape(asset.name)}</strong></div><dl class="property-list">${[['所属项目',currentProject().name],['归属井',currentWell().short],['资料版本',asset.version],['处理状态',asset.status],['质量状态',asset.quality||'未校验'],['来源',asset.source??'来源受限']].map(([label,value])=>`<div><dt>${escape(label)}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl><button class="text-button property-link" data-action="asset-detail" data-asset="${escape(asset.id)}">查看资料详情</button>`;
   const well=currentWell();const type=objectTypes.find(t=>t.id===state.selectedType);
@@ -139,9 +141,9 @@ function pageHtml(page) {
   if(page==='users')return usersUI.html();
   if(!projects.length)return heading('工作空间','暂无可访问项目','您的账号尚未分配项目或井，请联系管理员。');
   if(page==='home') return homeHtml();
-  if(page==='retrieval') return retrievalHtml();
+  if(page==='retrieval') return retrievalUI.html();
   if(page==='reasoning') return reasoningHtml();
-  if(page==='graph') return graphUI.html();
+  if(page==='graph') return retrievalUI.html({management:true})+graphUI.html();
   if(page==='data') return ingestionUI.html();
   if(page==='ontology') return ontologyUI.html();
   if(page==='construction') return constructionUI.html();
@@ -692,6 +694,7 @@ document.addEventListener('click',async event=>{
   const actionPermission={import:'import','run-rule':'run','neighbor-search':'run','neighbor-run':'run','neighbor-review':'review','export-run':'export','joint-analysis':'run','joint-export':'export'}[permissionButton?.dataset.action];
   if(actionPermission&&!permitted(actionPermission)){toast('无权执行此操作。');return;}
   try {
+  if(await retrievalUI.click(event))return;
   if(await graphUI.click(event))return;
   if(await constructionUI.click(event))return;
   if(await ontologyUI.click(event))return;
@@ -795,6 +798,8 @@ document.addEventListener('change',event=>{
   ontologyUI.change(event);
   constructionUI.change(event);
   graphUI.change(event);
+  retrievalUI.input(event);
+  if(event.target.form?.id==='rt-query')render({preserveScroll:true});
   if(event.target.id==='project-select'&&ontologyUI.hasUnsaved()&&!window.confirm('当前本体有未保存修改，切换项目将放弃这些修改。是否继续？')){event.target.value=state.projectId;return;}
   if(event.target.id==='project-select'){state.selectedAssetId='';state.graphReferenceWellId='';state.projectId=event.target.value;state.wellId=currentProject().wells[0];state.referenceWellId='';state.neighborTargetLayer='';state.selectedType='well';state.expanded=new Set([state.wellId]);state.activeResult=null;state.treeFilter='';state.reasoningView='rules';state.regressionData=null;state.regressionCaseId='';state.regressionIssueId='';persist();render();}
   if(event.target.id==='analysis-well'){state.wellId=event.target.value;state.selectedType='well';state.expanded.add(state.wellId);if(state.referenceWellId===state.wellId)state.referenceWellId='';state.neighborTargetLayer='';state.activeResult=null;state.activeJoint=null;state.neighborCandidates=null;state.neighborSelectedId='';ensureReferenceWell();graphUI.selectContext();persist();render();}
@@ -807,6 +812,7 @@ document.addEventListener('change',event=>{
   if(event.target.id==='joint-mode'){state.jointMode=event.target.value;state.activeJoint=null;state.formDirty=false;render({preserveScroll:true});}
 });
 document.addEventListener('input',event=>{
+  retrievalUI.input(event);
   if(event.target.id==='neighbor-focus'){state.neighborFocus=event.target.value;invalidateNeighborResult();}
   if(event.target.id==='neighbor-target-layer'){state.neighborTargetLayer=event.target.value;invalidateNeighborResult();}
   if(event.target.id==='op-log-query'){state.opLogQuery=event.target.value;}
@@ -815,6 +821,7 @@ document.addEventListener('input',event=>{
   if(['target-thickness','reference-thickness'].includes(event.target.id))invalidateResult();
 });
 document.addEventListener('submit',async event=>{
+  if(event.target.id.startsWith('rt-')){event.preventDefault();await retrievalUI.submit(event);return;}
   if(event.target.id.startsWith('gm-')){event.preventDefault();await graphUI.submit(event);return;}
   if(event.target.id.startsWith('kc-')){event.preventDefault();await constructionUI.submit(event);return;}
   if(event.target.id.startsWith('onto-')||event.target.id.startsWith('ing-')||['login-form','admin-edit-form','audit-filter-form','rule-form','rule-form-library','neighbor-rule-form','neighbor-rule-form-library'].includes(event.target.id))event.preventDefault();
@@ -843,7 +850,8 @@ const usersUI=createUsersUI({modal,toast,refresh:refreshWorkspace,getUser:()=>cu
 const ingestionUI=createIngestionUI({getContext:()=>({projectId:state.projectId,wellId:state.wellId,block:currentProject().block,canData:permitted('data'),canImport:permitted('import'),route:route()}),repaint:render,refresh:refreshWorkspace,modal,toast,go,constructionSelector:id=>ontologyUI.constructionSelector(id),selectAsset:asset=>{state.wellId=asset.wellId;state.selectedType=asset.objectType;state.selectedAssetId=asset.id;state.expanded.add(asset.wellId);}});
 const ontologyUI=createOntologyUI({getContext:()=>({projectId:state.projectId,canOntology:permitted('ontology'),canConstruction:permitted('construction'),assets:getAssets()}),repaint:render,modal,toast,go});
 const constructionUI=createConstructionUI({getContext:()=>({projectId:state.projectId,wellId:state.wellId,canConstruction:permitted('construction'),route:route()}),repaint:render,modal,toast,go});
-const graphUI=createGraphUI({getContext:()=>({projectId:state.projectId,wellId:state.wellId,selectedType:state.selectedType,canGraph:permitted('graph')}),repaint:render,modal,toast,go,openAsset:id=>ingestionUI.open(id),onSelect:context=>{if(context.wellId){if(state.wellId!==context.wellId){state.graphReferenceWellId='';state.neighborTargetLayer='';}state.wellId=context.wellId;state.expanded.add(context.wellId);}state.selectedType=objectTypes.some(t=>t.id===context.type)?context.type:'well';state.selectedAssetId='';state.activeResult=null;},onContext:context=>{if(context.wellId){if(state.wellId!==context.wellId)state.neighborTargetLayer='';state.wellId=context.wellId;state.expanded.add(context.wellId);}state.selectedType=objectTypes.some(t=>t.id===context.type)?context.type:'well';state.selectedAssetId='';state.graphReferenceWellId=context.referenceWellId||'';if(context.referenceWellId&&context.referenceWellId!==state.wellId)state.referenceWellId=context.referenceWellId;state.activeResult=null;}});
+const retrievalUI=createRetrievalUI({getContext:()=>({projectId:state.projectId}),repaint:render,toast,modal,go});
+const graphUI=createGraphUI({getContext:()=>({projectId:state.projectId,wellId:state.wellId,selectedType:state.selectedType,canGraph:permitted('graph')}),repaint:render,modal,toast,go,openAsset:id=>ingestionUI.open(id),onSelect:context=>{if(context.wellId){if(state.wellId!==context.wellId){state.graphReferenceWellId='';state.neighborTargetLayer='';}state.wellId=context.wellId;state.expanded.add(context.wellId);}state.selectedType=objectTypes.some(t=>t.id===context.type)?context.type:'well';state.selectedAssetId='';state.activeResult=null;},onContext:context=>{if(context.nodes)retrievalUI.fromGraph(context);if(context.wellId){if(state.wellId!==context.wellId)state.neighborTargetLayer='';state.wellId=context.wellId;state.expanded.add(context.wellId);}state.selectedType=objectTypes.some(t=>t.id===context.type)?context.type:'well';state.selectedAssetId='';state.graphReferenceWellId=context.referenceWellId||'';if(context.referenceWellId&&context.referenceWellId!==state.wellId)state.referenceWellId=context.referenceWellId;state.activeResult=null;}});
 document.addEventListener('keydown',event=>{if((event.key==='Enter'||event.key===' ')&&event.target.matches('.gm-canvas [data-gm]')){event.preventDefault();event.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));}});
 document.addEventListener('dragstart',event=>ontologyUI.dragstart(event));
 document.addEventListener('dragover',event=>{if(event.target.closest('.onto-canvas'))event.preventDefault();});
@@ -864,7 +872,7 @@ function clearSession(message=''){
   ingestionUI.clear();
   ontologyUI.clear();
   constructionUI.clear();
-  graphUI.clear();state.graphReferenceWellId='';
+  retrievalUI.clear();graphUI.clear();state.graphReferenceWellId='';
   state.selectedAssetId='';
   currentUser=null;projects=[];wells=[];initialTasks=[];authorizedAssets=[];allowedActions={};state.runs=[];state.jointRuns=[];state.referenceWellId='';state.neighborTargetLayer='';state.neighborCandidates=null;state.neighborSelectedId='';state.reasoningView='rules';state.regressionData=null;state.regressionCaseId='';state.regressionIssueId='';state.integrationData=null;state.integrationError='';state.operationsData=null;state.operationsError='';state.imported=[];state.activeResult=null;state.activeJoint=null;state.jointMode='local';state.projectId='';state.wellId='';state.homeTab='overview';state.treeFilter='';state.selectedType='well';state.expanded=new Set();usersUI.clear();clearTimeout(sessionTimer);$('#overlay-root').innerHTML='';loginNotice=message;authLoading=false;location.hash='/login';render();
 }
@@ -883,7 +891,11 @@ async function handleAuthAction(event){const control=event.target.closest('[data
   if(control.dataset.auth==='logout'){try{await api('/auth/logout',{});clearSession('您已退出登录。');}catch(error){toast(error.message);}}
 }
 window.addEventListener('session-expired',()=>clearSession('登录已失效或账号已停用，请重新登录。'));
-window.addEventListener('hashchange',async()=>{$('dialog')?.close();if(currentUser&&route()==='users')await usersUI.load();if(currentUser&&route()==='construction')await constructionUI.load();if(currentUser&&permitted('graph')&&['graph','retrieval'].includes(route()))await graphUI.load();render();});
-window.addEventListener('focus',async()=>{if(!currentUser)return;try{await refreshWorkspace();if(permitted('graph')&&['graph','retrieval'].includes(route()))await graphUI.load();}catch(error){if(error.status!==401)toast(error.message);}});
+window.addEventListener('hashchange',async()=>{if(currentUser&&['graph','retrieval'].includes(route()))await retrievalUI.load();$('dialog')?.close();if(currentUser&&route()==='users')await usersUI.load();if(currentUser&&route()==='construction')await constructionUI.load();if(currentUser&&permitted('graph')&&['graph','retrieval'].includes(route()))await graphUI.load();render();});
+window.addEventListener('focus',async()=>{if(!currentUser)return;try{await refreshWorkspace();if(['graph','retrieval'].includes(route()))await retrievalUI.load();if(permitted('graph')&&['graph','retrieval'].includes(route()))await graphUI.load();}catch(error){if(error.status!==401)toast(error.message);}});
 async function start(){render();try{await refreshWorkspace();if(route()==='users')await usersUI.load();authLoading=false;render();}catch(error){if(error.status===401)clearSession();else {authLoading=false;clearSession('无法连接服务，请确认本机服务已启动后刷新。');}}}
 start();
+
+// Recheck active evidence while the page remains open; no model calls are made.
+setInterval(()=>{if(currentUser&&document.visibilityState==='visible'&&['graph','retrieval'].includes(route()))retrievalUI.load();},30000);
+document.addEventListener('keydown',event=>{if(['Enter',' '].includes(event.key)&&event.target.matches('svg [data-rt]')){event.preventDefault();event.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));}});

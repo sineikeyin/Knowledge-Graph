@@ -1,0 +1,392 @@
+{
+  "validationKind": "isolated-real-HTTP-test-service",
+  "externalModelValidated": false,
+  "protocol": "OpenAI-compatible Chat Completions JSON",
+  "queryId": "c1d1c55f-89d0-4223-8e12-0443c2e5c942",
+  "graphVersion": "GV-73",
+  "model": "isolated-http-test",
+  "status": "succeeded",
+  "inputHash": "efe8ba379be4e1abdb14cdaf689f5c191d1dbf7ae41b23a73958868c89364699",
+  "createdAt": "2026-12-01T03:19:05.651Z",
+  "notice": "脱敏校验记录：移除问题、原文、文件名、井名、密钥和接口地址；引用统一替换，数值保留。引用校验不保证模型结论正确。",
+  "nodes": [
+    {
+      "id": "REF-1",
+      "typeId": "well",
+      "evidenceIds": [
+        "REF-2"
+      ]
+    },
+    {
+      "id": "REF-3",
+      "typeId": "interval",
+      "evidenceIds": [
+        "REF-4"
+      ]
+    },
+    {
+      "id": "REF-5",
+      "typeId": "stratum",
+      "evidenceIds": [
+        "REF-6"
+      ]
+    },
+    {
+      "id": "REF-7",
+      "typeId": "lithology",
+      "evidenceIds": [
+        "REF-8"
+      ]
+    },
+    {
+      "id": "REF-9",
+      "typeId": "well",
+      "evidenceIds": [
+        "REF-10"
+      ]
+    },
+    {
+      "id": "REF-11",
+      "typeId": "interval",
+      "evidenceIds": [
+        "REF-12"
+      ]
+    },
+    {
+      "id": "REF-13",
+      "typeId": "stratum",
+      "evidenceIds": [
+        "REF-14"
+      ]
+    },
+    {
+      "id": "REF-15",
+      "typeId": "lithology",
+      "evidenceIds": [
+        "REF-16"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "REF-17",
+      "subjectId": "REF-3",
+      "objectId": "REF-1",
+      "computed": false,
+      "evidenceIds": [
+        "REF-18"
+      ]
+    },
+    {
+      "id": "REF-19",
+      "subjectId": "REF-3",
+      "objectId": "REF-5",
+      "computed": false,
+      "evidenceIds": [
+        "REF-20"
+      ]
+    },
+    {
+      "id": "REF-21",
+      "subjectId": "REF-5",
+      "objectId": "REF-7",
+      "computed": false,
+      "evidenceIds": [
+        "REF-22"
+      ]
+    },
+    {
+      "id": "REF-23",
+      "subjectId": "REF-11",
+      "objectId": "REF-9",
+      "computed": false,
+      "evidenceIds": [
+        "REF-24"
+      ]
+    },
+    {
+      "id": "REF-25",
+      "subjectId": "REF-11",
+      "objectId": "REF-13",
+      "computed": false,
+      "evidenceIds": [
+        "REF-26"
+      ]
+    },
+    {
+      "id": "REF-27",
+      "subjectId": "REF-13",
+      "objectId": "REF-15",
+      "computed": false,
+      "evidenceIds": [
+        "REF-28"
+      ]
+    },
+    {
+      "id": "REF-29",
+      "subjectId": "REF-3",
+      "objectId": "REF-1",
+      "computed": true,
+      "evidenceIds": [
+        "REF-4",
+        "REF-2"
+      ]
+    },
+    {
+      "id": "REF-30",
+      "subjectId": "REF-5",
+      "objectId": "REF-1",
+      "computed": true,
+      "evidenceIds": [
+        "REF-6",
+        "REF-2"
+      ]
+    },
+    {
+      "id": "REF-31",
+      "subjectId": "REF-7",
+      "objectId": "REF-1",
+      "computed": true,
+      "evidenceIds": [
+        "REF-8",
+        "REF-2"
+      ]
+    },
+    {
+      "id": "REF-32",
+      "subjectId": "REF-11",
+      "objectId": "REF-9",
+      "computed": true,
+      "evidenceIds": [
+        "REF-12",
+        "REF-10"
+      ]
+    },
+    {
+      "id": "REF-33",
+      "subjectId": "REF-13",
+      "objectId": "REF-9",
+      "computed": true,
+      "evidenceIds": [
+        "REF-14",
+        "REF-10"
+      ]
+    },
+    {
+      "id": "REF-34",
+      "subjectId": "REF-15",
+      "objectId": "REF-9",
+      "computed": true,
+      "evidenceIds": [
+        "REF-16",
+        "REF-10"
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "REF-2",
+      "nodeIds": [
+        "REF-1"
+      ],
+      "edgeIds": [],
+      "versionId": "REF-35",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-4",
+      "nodeIds": [
+        "REF-3"
+      ],
+      "edgeIds": [],
+      "versionId": "REF-35",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-6",
+      "nodeIds": [
+        "REF-5"
+      ],
+      "edgeIds": [],
+      "versionId": "REF-35",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-8",
+      "nodeIds": [
+        "REF-7"
+      ],
+      "edgeIds": [],
+      "versionId": "REF-35",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-10",
+      "nodeIds": [
+        "REF-9"
+      ],
+      "edgeIds": [],
+      "versionId": "REF-36",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-12",
+      "nodeIds": [
+        "REF-11"
+      ],
+      "edgeIds": [],
+      "versionId": "REF-36",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-14",
+      "nodeIds": [
+        "REF-13"
+      ],
+      "edgeIds": [],
+      "versionId": "REF-36",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-16",
+      "nodeIds": [
+        "REF-15"
+      ],
+      "edgeIds": [],
+      "versionId": "REF-36",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-18",
+      "nodeIds": [
+        "REF-3",
+        "REF-1"
+      ],
+      "edgeIds": [
+        "REF-17"
+      ],
+      "versionId": "REF-35",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-20",
+      "nodeIds": [
+        "REF-3",
+        "REF-5"
+      ],
+      "edgeIds": [
+        "REF-19"
+      ],
+      "versionId": "REF-35",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-22",
+      "nodeIds": [
+        "REF-5",
+        "REF-7"
+      ],
+      "edgeIds": [
+        "REF-21"
+      ],
+      "versionId": "REF-35",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-24",
+      "nodeIds": [
+        "REF-11",
+        "REF-9"
+      ],
+      "edgeIds": [
+        "REF-23"
+      ],
+      "versionId": "REF-36",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-26",
+      "nodeIds": [
+        "REF-11",
+        "REF-13"
+      ],
+      "edgeIds": [
+        "REF-25"
+      ],
+      "versionId": "REF-36",
+      "row": 1,
+      "line": 2
+    },
+    {
+      "id": "REF-28",
+      "nodeIds": [
+        "REF-13",
+        "REF-15"
+      ],
+      "edgeIds": [
+        "REF-27"
+      ],
+      "versionId": "REF-36",
+      "row": 1,
+      "line": 2
+    }
+  ],
+  "computed": [
+    {
+      "nodeIds": [
+        "REF-5",
+        "REF-13"
+      ],
+      "evidenceIds": [
+        "REF-6",
+        "REF-14"
+      ],
+      "values": [
+        9,
+        11
+      ],
+      "comparable": true,
+      "unit": "m",
+      "difference": 2
+    }
+  ],
+  "analysisReferences": {
+    "found": [],
+    "connections": [],
+    "facts": [
+      {
+        "text": "[结论文本已脱敏]",
+        "nodeIds": [
+          "REF-5",
+          "REF-13"
+        ],
+        "edgeIds": [],
+        "evidenceIds": [
+          "REF-6",
+          "REF-14"
+        ]
+      }
+    ],
+    "uncertainties": [
+      {
+        "text": "[结论文本已脱敏]",
+        "nodeIds": [],
+        "edgeIds": [],
+        "evidenceIds": []
+      }
+    ],
+    "checks": []
+  }
+}

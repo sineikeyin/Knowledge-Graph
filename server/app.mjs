@@ -11,10 +11,12 @@ import {prepareSampleLabelCleanup} from './sample-labels.mjs';
 import {rgEnsure,rgDashboard,rgMutation} from '../src/regression-model.js';
 import {igEnsure,igDashboard,igMutation} from '../src/integration-model.js';
 import {opEnsure,opDashboard,opMutation} from '../src/operations-model.js';
+import {createRetrieval} from './retrieval.mjs';
+import {createModelService} from './retrieval-model.mjs';
 
 export function passwordHash(password,salt=randomBytes(16).toString('hex')) {return `${salt}:${scryptSync(password,salt,64).toString('hex')}`;}
 export function passwordMatches(password,stored='') {const [salt,hash]=stored.split(':');if(!salt||!hash)return false;const actual=scryptSync(password,salt,64);const expected=Buffer.from(hash,'hex');return actual.length===expected.length&&timingSafeEqual(actual,expected);}
-export async function createApp({root,dataFile,sessionTtl=30*60*1000,labelBackupRoot}={}) {
+export async function createApp({root,dataFile,sessionTtl=30*60*1000,labelBackupRoot,modelOptions={}}={}) {
   root=path.resolve(root);
   let state;try {state=JSON.parse(await fs.readFile(dataFile,'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;state={db:makeDatabase(),passwords:{}};for(const user of state.db.users)state.passwords[user.id]=passwordHash('GeoDemo!2026');}
   const labelCleanup=await prepareSampleLabelCleanup({db:state.db,directory:path.dirname(dataFile),dataFile,backupRoot:labelBackupRoot});state.db=labelCleanup.db;
@@ -30,6 +32,7 @@ export async function createApp({root,dataFile,sessionTtl=30*60*1000,labelBackup
   const commit=operation=>{const next=commits.then(async()=>{const before=clone(state);try {const result=operation();await persist();return result;}catch(error){state=before;throw error;}});commits=next.catch(()=>{});return next;};
   const ingestion=await createIngestion({directory:path.join(path.dirname(dataFile),'ingestion'),getDb:()=>state.db,commit:operation=>commit(()=>operation(state.db))});
   const construction=await createConstruction({getDb:()=>state.db,commit:operation=>commit(()=>operation(state.db))});
+  const retrieval=createRetrieval({getDb:()=>state.db,model:await createModelService({...modelOptions,directory:path.join(path.dirname(dataFile),'model-private')})});
   const handler=async(req,res)=>{
     const requestId='REQ-'+randomBytes(9).toString('hex');
     let auditUser=null;
@@ -42,7 +45,7 @@ export async function createApp({root,dataFile,sessionTtl=30*60*1000,labelBackup
       if(!pathname.startsWith('/api/')) {
         if(!['GET','HEAD'].includes(req.method))fault('Method not allowed',405);
         const relative=pathname==='/'?'index.html':pathname.slice(1);
-        const publicFiles=['index.html','src/main.js','src/data.js','src/icons.js','src/rules.js','src/styles.css','src/api.js','src/users.js','src/ingestion.js','src/ingestion-core.js','src/ontology.js','src/ontology-core.js','src/las-core.js','src/construction.js','src/construction-core.js','src/graph.js','src/graph-core.js','src/joint-analysis.js'];
+        const publicFiles=['index.html','src/main.js','src/data.js','src/icons.js','src/rules.js','src/styles.css','src/api.js','src/users.js','src/ingestion.js','src/ingestion-core.js','src/ontology.js','src/ontology-core.js','src/las-core.js','src/construction.js','src/construction-core.js','src/graph.js','src/retrieval.js','src/graph-core.js','src/joint-analysis.js'];
         if(!publicFiles.includes(relative)&&!/^assets\/[a-zA-Z0-9_.-]+\.svg$/.test(relative)&&relative!=='docs/页面搭建步骤.html')fault('File unavailable',404);
         const file=path.resolve(root,relative);if(!file.startsWith(root+path.sep))fault('Forbidden',403);
         const content=await fs.readFile(file);const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'};
@@ -70,6 +73,7 @@ export async function createApp({root,dataFile,sessionTtl=30*60*1000,labelBackup
       }
       const session=sessions.get(token);if(!session||session.expires<=Date.now()){sessions.delete(token);fault('登录已失效，请重新登录。',401);}
       const user=activeUser(state.db,session.userId);auditUser=user;if(req.method==='POST'&&req.headers['x-csrf-token']!==session.csrf)fault('请求校验失败，请刷新页面。',403);
+      if(pathname.startsWith('/api/retrieval')&&await retrieval.handle({req,url,user,body,send}))return;
       if(pathname.startsWith('/api/ingestion')&&await ingestion.handle({req,res,url,user,body,requestId,send}))return;
       if(pathname.startsWith('/api/construction')&&await construction.handle({req,res,url,user,body,requestId,send}))return;
       if(pathname==='/api/graph'&&req.method==='GET'){send(200,gmDashboard(state.db,user,url.searchParams.get('projectId'),url.searchParams.get('dataset')||'published'));return;}

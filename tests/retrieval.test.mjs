@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import http from 'node:http';
+import https from 'node:https';
+import dns from 'node:dns/promises';
+import {EventEmitter} from 'node:events';
+import vm from 'node:vm';
+import {fileURLToPath} from 'node:url';
+import {makeDatabase,mutate} from '../src/access-model.js';
+import {ingRecordUpload,ingSetParsed,ingMutation} from '../src/ingestion-model.js';
+import {ingParse} from '../src/ingestion-core.js';
+import {ontoEnsure,ontoMutation} from '../src/ontology-model.js';
+import {kcEnsure,kcMutation,kcDetail,kcAdvance} from '../src/construction-model.js';
+import {gmEnsure,gmVersion} from '../src/graph-model.js';
+import {retrieve,createRetrieval,normalizeQuery} from '../server/retrieval.mjs';
+import {createModelService,modelRequest,validateEndpoint,publicAddress,validateAnalysis,modelInput} from '../server/retrieval-model.mjs';
+import {createApp} from '../server/app.mjs';
+
+const root=fileURLToPath(new URL('..',import.meta.url));
+function fixture(){
+  const db=makeDatabase(),admin=db.users[0];kcEnsure(db);ontoEnsure(db);gmEnsure(db);
+  let ontology=ontoMutation(db,admin,'create',{projectId:'p1',templateId:'geosteering'});
+  for(const action of ['submit','approve','publish'])ontology=ontoMutation(db,admin,action,{projectId:'p1',versionId:ontology.id,expectedRevision:ontology.revision,note:'隔离验收',confirmImpact:true});
+  function publish(wellId,code,thickness,depthType='MD'){
+    const text=`井名,层位,顶深,底深,厚度,深度单位,深度类型,参考基准,岩性\n${code},长 8₁,100,${100+thickness},${thickness},m,${depthType},KB,砂岩\n`;
+    const upload=ingRecordUpload(db,admin,{projectId:'p1',wellId,objectType:'stratum',name:`${code}-验收.csv`,hash:`rt-${db.sequence}`,fileId:`rt-file-${wellId}`,size:Buffer.byteLength(text),encoding:'utf-8'});
+    ingSetParsed(db,upload.jobId,ingParse(text,'csv'));const source={assetId:upload.assetId,versionId:upload.versionId};const quality=ingMutation(db,admin,'validate',source);assert.equal(quality.status,'通过',JSON.stringify(quality));const h=ingMutation(db,admin,'handoff',source);
+    let task=kcMutation(db,admin,'create',{projectId:'p1',handoffIds:[h.id],ontologyVersionId:ontology.id});for(let i=0;i<7;i++)kcAdvance(db,admin,task.id);task=kcDetail(db,admin,'p1',task.id);
+    for(const c of task.candidates){kcMutation(db,admin,'review',{projectId:'p1',taskId:task.id,expectedRevision:task.revision,candidateId:c.id,candidateRevision:c.revision,decision:'accept',note:'对照隔离原件'});task=kcDetail(db,admin,'p1',task.id);}
+    const publication=kcMutation(db,admin,'publish',{projectId:'p1',taskId:task.id,expectedRevision:task.revision});return {...upload,publication,text};
+  }
+  const a=publish('w1','JH-01',9),b=publish('w2','JH-02',11);
+  const q={projectId:'p1',dataset:'published',wellIds:['w1','w2'],objectTypes:['stratum'],hops:1,limit:50,question:'两口井验收层A厚度差多少？'};
+  return {db,admin,a,b,q,publish};
+}
+function validOutput(r){const c=(r.comparisons||r.computed).find(c=>c.comparable);return {found:[],connections:[],facts:[{text:`实际厚度 ${c.values[0]} m 与 ${c.values[1]} m，绝对差 ${c.difference} m。`,nodeIds:c.nodeIds,evidenceIds:c.evidenceIds,edgeIds:[]}],uncertainties:[{text:'局部关系不能确认因果及风险。',nodeIds:[],evidenceIds:[],edgeIds:[]}],checks:[]};}
+async function route(service,user,pathname,body){let response;await service.handle({req:{method:'POST'},url:new URL('http://localhost/api/retrieval/'+pathname),user,body,send:(_status,data)=>response=data});return response;}
+
+test('共享正式检索来自逐项审核发布资料，9/11 米与差值 2 米可追溯，条件相同结果一致',()=>{
+  const {db,admin,q,a,b}=fixture(),r=retrieve(db,admin,q);assert.equal(r.directHits.length,2);assert.equal(r.comparisons.length,1);assert.deepEqual(r.comparisons[0].values.slice().sort((a,b)=>a-b),[9,11]);assert.equal(r.comparisons[0].difference,2);
+  assert.ok(r.nodes.length>2);assert.ok(r.edges.some(e=>!e.computed));assert.ok(r.edges.some(e=>e.computed));assert.ok(r.evidence.every(e=>[a.versionId,b.versionId].includes(e.versionId)&&e.originalVersionId&&e.row===1&&e.line===2));assert.deepEqual(retrieve(db,admin,q),r);
+  const one=retrieve(db,admin,{...q,wellIds:['w1'],hops:0});assert.equal(one.nodes.length,1);assert.equal(one.comparisons.length,0);assert.notEqual(one.fingerprint,r.fingerprint);
+  assert.equal(retrieve(db,admin,{...q,keyword:'不存在'}).nodes.length,0);assert.equal(retrieve(db,admin,{...q,relationTypes:['intersects']}).directHits.length,2);
+  const depth=retrieve(db,admin,{...q,minDepth:101,maxDepth:105,depthType:'MD',datum:'KB'});assert.equal(depth.directHits.length,2);assert.throws(()=>normalizeQuery({...q,minDepth:10}),/基准/);
+  db.assets.find(x=>x.id===a.assetId).demo=true;assert.ok(retrieve(db,admin,q).nodes.every(n=>n.assetId!==a.assetId));
+});
+test('权限先过滤，受限井／资料／字段不能进入图、证据、排序和模型输入；基准不一致不计算',()=>{
+  const f=fixture(),{db,admin,q}=f;const expert=db.users[2];mutate(db,admin,'grants',{userId:expert.id,projectId:'p1',resourceType:'document',resourceId:f.b.assetId,actions:[],hiddenFields:[]});
+  const r=retrieve(db,expert,q);assert.equal(r.directHits.length,1);assert.ok(!JSON.stringify(modelInput(r)).includes(f.b.assetId));assert.equal(r.comparisons.length,0);
+  assert.throws(()=>retrieve(db,db.users[3],q));const reader=retrieve(db,db.users[3],{...q,wellIds:['w1']});assert.equal(reader.nodes.length,0);
+  for(const n of db.construction.facts.filter(n=>n.assetId===f.b.assetId)){n.value.depthType='TVD';n.evidence.depthType='TVD';}
+  const incomparable=retrieve(db,admin,q);assert.equal(incomparable.comparisons[0].comparable,false);assert.equal(incomparable.comparisons[0].difference,undefined);
+});
+test('截断、缺失、未发布和示例隔离明确返回',()=>{
+  const {db,admin,q}=fixture();const small=retrieve(db,admin,{...q,limit:1});assert.equal(small.truncated,true);assert.equal(small.nodes.length,1);
+  delete db.construction.facts.find(n=>n.typeId==='stratum').value.thickness;assert.ok(retrieve(db,admin,q).missing.some(s=>s.includes('thickness')));
+  for(const a of db.assets)a.demo=true;assert.equal(retrieve(db,admin,q).nodes.length,0);assert.match(retrieve(db,admin,q).summary,/无检索证据/);
+  const fresh=makeDatabase();gmEnsure(fresh);assert.equal(retrieve(fresh,fresh.users[0],{projectId:'p1'}).nodes.length,0);
+});
+test('后端拒绝伪造、越界、不相符的引用及无依据关系结论',()=>{
+  const {db,admin,q}=fixture(),r=retrieve(db,admin,q),output=validOutput(r);assert.ok(validateAnalysis(output,r).facts.length);
+  assert.throws(()=>validateAnalysis({...output,facts:[{...output.facts[0],evidenceIds:['fake']}]},r),/之外/);
+  assert.throws(()=>validateAnalysis({...output,facts:[{...output.facts[0],evidenceIds:[output.facts[0].evidenceIds[0]]}]},r),/不一致/);
+  assert.throws(()=>validateAnalysis({...output,connections:[output.facts[0]]},r),/关系引用/);
+  assert.throws(()=>validateAnalysis({facts:[]},r),/结构/);
+});
+test('旧查询按身份、问题、图版本及权限重验；无证据和关闭模型时零模型请求',async()=>{
+  const {db,admin,q}=fixture();let calls=0;const service=createRetrieval({getDb:()=>db,model:{status:()=>({}),analyze:async r=>{calls++;return {status:'succeeded',sections:validOutput(r)};}}});
+  const r=await route(service,admin,'search',q);assert.equal(calls,0);
+  await assert.rejects(()=>route(service,admin,'analyze',{queryId:r.queryId,question:'另一问题',confirmed:true}),/问题已变化/);
+  const empty=await route(service,admin,'search',{...q,keyword:'无结果'});assert.equal((await route(service,admin,'analyze',{queryId:empty.queryId,question:q.question,confirmed:true})).status,'no-evidence');assert.equal(calls,0);
+  assert.equal((await route(service,admin,'analyze',{queryId:r.queryId,question:q.question,confirmed:true})).status,'succeeded');assert.equal(calls,1);
+  await assert.rejects(()=>route(service,db.users[1],'validate',{queryId:r.queryId}),/失效/);
+  db.grants.push({id:'changed',userId:admin.id});await assert.rejects(()=>route(service,admin,'validate',{queryId:r.queryId}),/权限已变化/);
+  const updated=await route(service,admin,'search',q);gmVersion(db,'p1','验收变更','test');await assert.rejects(()=>route(service,admin,'analyze',{queryId:updated.queryId,question:q.question,confirmed:true}),/图版本/);
+});
+test('SSRF 拒绝内部地址、非白名单、重绑定、非HTTPS、凭据及非443端口',async()=>{
+  for(const ip of ['127.0.0.1','10.1.1.1','169.254.169.254','172.16.1.1','192.168.0.1','100.64.0.1','::1','::ffff:127.0.0.1','fc00::1','2002:7f00:1::'])assert.equal(publicAddress(ip),false,ip);
+  const allowed=['api.example.com'],lookup=async()=>[{address:'8.8.8.8',family:4}];
+  assert.ok(await validateEndpoint('https://api.example.com/v1',allowed,lookup));
+  for(const url of ['http://api.example.com/v1','https://127.0.0.1/v1','https://evil.com','https://key@api.example.com','https://api.example.com:8443','https://api.example.com/v1?target=local'])await assert.rejects(()=>validateEndpoint(url,allowed,lookup));
+  await assert.rejects(()=>validateEndpoint('https://api.example.com/v1',allowed,async()=>[{address:'8.8.8.8',family:4},{address:'127.0.0.1',family:4}]),/内部/);
+});
+test('生产 HTTPS 适配器固定已校验 DNS、禁止重定向，发送真实协议及超时取消',async t=>{
+  t.mock.method(dns,'lookup',async()=>[{address:'8.8.8.8',family:4}]);let status=200,hang=false,captured;
+  t.mock.method(https,'request',(url,options,onResponse)=>{
+    captured={url:String(url),options};const req=new EventEmitter();req.destroy=e=>req.emit('error',e);req.end=bytes=>{captured.payload=JSON.parse(bytes.toString());if(hang)return;queueMicrotask(()=>{const res=new EventEmitter();res.statusCode=status;res.resume=()=>{};onResponse(res);if(status===200){res.emit('data',Buffer.from(JSON.stringify({choices:[{message:{content:'{"ok":true}'}}]})));res.emit('end');}});};return req;
+  });
+  const config={address:'https://api.example.com/v1',model:'protocol-test',apiKey:'unit-secret'},options={allowedHosts:['api.example.com'],timeoutMs:10};
+  assert.deepEqual(await modelRequest(config,[{role:'user',content:'test'}],options),{ok:true});assert.equal(captured.url,'https://api.example.com/v1/chat/completions');assert.equal(captured.payload.stream,false);assert.equal(captured.options.headers.Authorization,'Bearer unit-secret');
+  captured.options.lookup('api.example.com',{},(_error,address,family)=>{assert.equal(address,'8.8.8.8');assert.equal(family,4);});
+  status=302;await assert.rejects(()=>modelRequest(config,[],options),e=>e.safeMessage.includes('302'));hang=true;await assert.rejects(()=>modelRequest(config,[],options),e=>e.safeMessage.includes('超时'));t.mock.restoreAll();
+});
+
+test('真实HTTP隔离服务验证后端配置、请求链、错误Key、超时及失败保留检索；不代表外部模型验收',async()=>{
+  const f=fixture(),dir=await fs.mkdtemp(path.join(root,'tests','.retrieval-'));let server,upstream;let requests=0,mode='success';const received=[];
+  try{
+    upstream=http.createServer(async(req,res)=>{requests++;const chunks=[];for await(const c of req)chunks.push(c);const input=JSON.parse(Buffer.concat(chunks));received.push(input);if(req.headers.authorization!=='Bearer test-key'){res.writeHead(401);res.end('{}');return;}if(mode==='timeout'){setTimeout(()=>{if(!res.destroyed)res.end('{}');},80);return;}const result=input.messages.at(-1).content==='Connection test.'?{ok:true}:validOutput(JSON.parse(input.messages.at(-1).content));res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(result)}}]}));});
+    await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));
+    // Test-only transport uses a real loopback HTTP endpoint. Production always uses validated, pinned HTTPS.
+    const transport=async(config,messages)=>{let response;try{response=await fetch(`http://127.0.0.1:${upstream.address().port}/v1/chat/completions`,{method:'POST',headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},body:JSON.stringify({model:config.model,messages}),signal:AbortSignal.timeout(35)});}catch{throw Object.assign(Error(),{safeMessage:'请求超时。'});}if(!response.ok)throw Object.assign(Error(),{safeMessage:`HTTP ${response.status}`});return JSON.parse((await response.json()).choices[0].message.content);};
+    const dataFile=path.join(dir,'db.json');await fs.writeFile(dataFile,JSON.stringify({db:f.db,passwords:{}}));
+    // Set a real hash for the existing fixture identity without persisting a plaintext password.
+    const {passwordHash}=await import('../server/app.mjs');await fs.writeFile(dataFile,JSON.stringify({db:f.db,passwords:{u1:passwordHash('GeoDemo!2026'),u2:passwordHash('GeoDemo!2026')}}));
+    const modelOptions={transport,endpointValidator:async()=>({})};server=await createApp({root,dataFile,modelOptions});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base=`http://127.0.0.1:${server.address().port}`;
+    let auth={};async function call(endpoint,body){const response=await fetch(base+'/api'+endpoint,{method:body===undefined?'GET':'POST',headers:{...auth,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});const data=await response.json();return {status:response.status,data,cookie:response.headers.get('set-cookie')?.split(';')[0]};}
+    const login=await call('/auth/login',{account:'admin',password:'GeoDemo!2026'});auth={Cookie:login.cookie,'X-CSRF-Token':login.data.csrf};
+    let r=(await call('/retrieval/search',f.q)).data;assert.equal(requests,0);assert.equal(r.comparisons[0].difference,2);
+    const analyze=()=>call('/retrieval/analyze',{queryId:r.queryId,question:f.q.question,confirmed:true});assert.equal((await analyze()).data.status,'failed');assert.equal(requests,0);
+    const settings={address:'https://api.example.com/v1',apiKey:'test-key',model:'isolated-http-test'};const saved=(await call('/retrieval/model/save',settings)).data;assert.equal(saved.configured,true);assert.ok(!JSON.stringify(saved).includes('test-key'));assert.equal(saved.mask,'••••••••');
+    assert.equal((await call('/retrieval/model/test',{})).data.status,'connected');const analysis=(await analyze()).data;assert.equal(analysis.status,'succeeded');assert.equal(requests,2);const input=JSON.parse(received.at(-1).messages.at(-1).content);assert.equal(input.queryId,r.queryId);assert.equal(input.computed[0].difference,2);assert.deepEqual(analysis.sections.facts[0].nodeIds,input.computed[0].nodeIds);
+    const record=(await call('/retrieval/record',{queryId:r.queryId})).data;assert.equal(record.computed[0].difference,2);assert.ok(!JSON.stringify(record).includes('test-key'));assert.ok(!JSON.stringify(record).includes('JH-01'));assert.ok(record.analysisReferences.facts[0].nodeIds.every(id=>record.computed[0].nodeIds.includes(id)));
+    if(process.env.KG_RETRIEVAL_RECORD_FILE)await fs.writeFile(process.env.KG_RETRIEVAL_RECORD_FILE,JSON.stringify({validationKind:'isolated-real-HTTP-test-service',externalModelValidated:false,...record},null,2)+'\n');
+    assert.ok(!(await fs.readFile(path.join(dir,'model-private','retrieval-model.enc'),'utf8')).includes('test-key'));
+    await call('/retrieval/model/save',{...settings,apiKey:'wrong'});assert.equal((await call('/retrieval/model/test',{})).data.status,'failed');assert.equal((await analyze()).data.status,'failed');assert.equal(r.comparisons[0].difference,2);
+    await call('/retrieval/model/save',settings);mode='timeout';assert.match((await analyze()).data.message,/超时/);mode='success';
+    const engineer=await call('/auth/login',{account:'engineer',password:'GeoDemo!2026'});auth={Cookie:engineer.cookie,'X-CSRF-Token':engineer.data.csrf};assert.equal((await call('/retrieval/model')).status,403);const again=await call('/auth/login',{account:'admin',password:'GeoDemo!2026'});auth={Cookie:again.cookie,'X-CSRF-Token':again.data.csrf};
+    await call('/retrieval/model/clear',{});assert.equal((await call('/retrieval/model')).data.configured,false);
+    assert.equal((await call('/retrieval/search',{...f.q,keyword:'无结果'})).data.nodes.length,0);
+  }finally{if(server?.listening)await new Promise(resolve=>server.close(resolve));if(upstream?.listening)await new Promise(resolve=>upstream.close(resolve));assert.ok(path.resolve(dir).startsWith(path.join(root,'tests')+path.sep));await fs.rm(dir,{recursive:true,force:true});}
+});
+
+test('引用交互定位对象和原文；条件编辑立即失效，模式关闭不发出分析调用',async()=>{
+  const f=fixture(),r={...retrieve(f.db,f.admin,f.q),queryId:'test-query'},calls=[],elements=new Map();let page='',scrolls=0;
+  for(const n of r.nodes)elements.set('rt-node-'+n.id,{open:false,scrollIntoView(){scrolls++;}});for(const e of r.evidence)elements.set('rt-evidence-'+e.id,{open:false});
+  const source=(await fs.readFile(path.join(root,'src/retrieval.js'),'utf8')).replace(/^import .+;\r?\n/gm,'').replace(/^export /gm,'');
+  const context=vm.createContext({api:async(url,body)=>{calls.push(url);return r;},offlineMode:false,gmTypes:{stratum:'地层'},FormData:class{constructor(form){this.data=form.values;}*[Symbol.iterator](){yield* Object.entries(this.data).filter(([k])=>k!=='wellIds');for(const id of this.data.wellIds||[])yield ['wellIds',id];}getAll(k){return this.data[k]||[];}},document:{querySelectorAll:()=>[],getElementById:id=>elements.get(id)},console});
+  vm.runInContext(source,context);context.r=r;vm.runInContext(`var ui=createRetrievalUI({getContext:()=>({projectId:'p1'}),repaint(){},toast(){},modal(){},go(){}});`,context);
+  await vm.runInContext('ui.fromGraph({nodes:r.nodes,dataset:"published"})',context);
+  const evidence=r.comparisons[0].evidenceIds[0];context.eid=evidence;
+  await vm.runInContext('ui.click({target:{closest:()=>({dataset:{rt:"cite",id:eid}})}})',context);
+  assert.equal(elements.get('rt-evidence-'+evidence).open,true);assert.ok(scrolls>0);
+  const html=vm.runInContext('ui.html()',context);assert.match(html,/未调用模型/);assert.ok(!calls.includes('/retrieval/analyze'));
+  vm.runInContext('ui.input({target:{form:{id:"rt-query",values:{dataset:"published",wellIds:["w1"],hops:1,limit:50,mode:"graph",question:"新问题"}}}})',context);
+  assert.match(vm.runInContext('ui.html()',context),/查询条件已变化/);assert.ok(!vm.runInContext('ui.html()',context).includes('test-query'));
+});
