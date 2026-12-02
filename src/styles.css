@@ -1065,6 +1065,7 @@ pre.snapshot {font-size:11px;line-height:1.8;background:#f7f9fc;border:1px solid
 .retrieval-scope .rule-detail {padding-top:12px;}
 @media (max-width:900px){.reasoning-context,.retrieval-next-step {flex-direction:column;align-items:stretch;}.reasoning-context-actions {justify-content:flex-start;}}
 .rt-inline-options {grid-column:1 / -1;display:grid;grid-template-columns:minmax(220px,2fr) minmax(180px,1fr) auto;gap:16px;align-items:end;padding:16px 0;border-top:1px solid #edf1f6;}
+.rt-availability {grid-column:1 / -1;overflow-wrap:anywhere;}
 .rt-inline-options label {display:flex;flex-direction:column;gap:8px;font-size:var(--workspace-font-body);color:#8795a9;min-width:0;}
 .gm-filters .rt-inline-options {display:flex;flex-direction:column;align-items:stretch;}
 .rt-inline-options input,.rt-inline-options select {width:100%;min-width:0;box-sizing:border-box;}

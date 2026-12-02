@@ -91,6 +91,14 @@ export function gmRetrievalSpatial(db,user,projectId,dataset){
   gmScope(db,user,projectId);gmDataset({dataset});
   return clone((dataset==='demo'?db.graph.demoSpatial:db.graph.spatial).filter(r=>r.projectId===projectId&&gmVisible(db,user,projectId,r)));
 }
+export function gmRetrievalCoverage(db,user,projectId){
+  const coverage={};
+  for(const dataset of ['published','demo']){
+    const view=gmRetrievalView(db,user,projectId,dataset);
+    coverage[dataset]={nodeCount:view.nodes.length,wells:view.wells.map(w=>{const nodes=view.nodes.filter(n=>n.wellId===w.id);return {...w,nodeCount:nodes.length,layers:[...new Set(nodes.map(n=>n.value?.layer).filter(Boolean))]};})};
+  }
+  return coverage;
+}
 function gmCanReadAll(db,user,projectId,facts,action='view'){return facts.every(f=>gmVisible(db,user,projectId,f,action));}
 function gmAllowedRecord(db,user,projectId,item){return gmCanReadAll(db,user,projectId,item.facts)&&item.facts.every(f=>f.kind==='entity'||item.facts.some(n=>n.id===f.subjectId)&&item.facts.some(n=>n.id===f.objectId));}
 export function gmDashboard(db,user,projectId,dataset='published'){

@@ -58,7 +58,7 @@ export function createGraphUI({getContext,repaint,modal,toast,go,onContext,onSel
     if(!ready())return `<div class="page-heading"><div><h1>图谱管理与关系查询</h1><p>${gmEsc(error||'正在读取授权图谱…')}</p></div>${gmButton('refresh','重试')}</div>`;
     syncSelection();
     let content=({browse:browseHtml,paths:pathsHtml,spatial:spatialHtml,similar:similarHtml,algorithms:algorithmHtml,history:historyHtml,snapshots:snapshotsHtml}[tab])();
-    if(retrieval&&tab!=='snapshots'){content=content.replace('</form>',retrieval.fields('graph:'+tab)+'</form>')+retrieval.resultHtml('graph:'+tab,{management:true});}
+    if(retrieval&&tab!=='snapshots'){content=content.replace('</form>',retrieval.fields('graph:'+tab,{dataset})+'</form>')+retrieval.resultHtml('graph:'+tab,{management:true});}
     return `<div class="gm-module" ${busy?'aria-busy="true"':''}>${header()}${dataset==='demo'?'<div class="notice">当前为虚构图谱、坐标与指令示例；示例知识与正式发布数据分别保存。</div>':!model.nodes.length?'<div class="notice">暂无可访问的正式知识。请先在“知识构建”完成逐项校核和发布，或切换到虚构图谱示例体验查询。</div>':''}${content}</div>`;
   }
   function browseHtml(){

@@ -13,7 +13,7 @@ import {ingRecordUpload,ingSetParsed,ingMutation} from '../src/ingestion-model.j
 import {ingParse} from '../src/ingestion-core.js';
 import {ontoEnsure,ontoMutation} from '../src/ontology-model.js';
 import {kcEnsure,kcMutation,kcDetail,kcAdvance} from '../src/construction-model.js';
-import {gmEnsure,gmVersion,gmDashboard,gmQuery,gmMutation} from '../src/graph-model.js';
+import {gmEnsure,gmVersion,gmDashboard,gmQuery,gmMutation,gmRetrievalCoverage} from '../src/graph-model.js';
 import {gmTypes,gmAlgorithms} from '../src/graph-core.js';
 import {retrieve,createRetrieval,normalizeQuery} from '../server/retrieval.mjs';
 import {createModelService,modelRequest,validateEndpoint,publicAddress,validateAnalysis,modelInput} from '../server/retrieval-model.mjs';
@@ -59,6 +59,34 @@ test('截断、缺失、未发布和示例隔离明确返回',()=>{
   delete db.construction.facts.find(n=>n.typeId==='stratum').value.thickness;assert.ok(retrieve(db,admin,q).missing.some(s=>s.includes('thickness')));
   for(const a of db.assets)a.demo=true;assert.equal(retrieve(db,admin,q).nodes.length,0);assert.match(retrieve(db,admin,q).summary,/无检索证据/);
   const fresh=makeDatabase();gmEnsure(fresh);assert.equal(retrieve(fresh,fresh.users[0],{projectId:'p1'}).nodes.length,0);
+});
+
+test('空结果区分项目无知识、选错井、条件无命中和未选片段，并返回可用井',()=>{
+  const {db,admin,q}=fixture();
+  const wrongWell=retrieve(db,admin,{...q,wellIds:['w3']});
+  assert.equal(wrongWell.diagnostics.code,'no-knowledge-in-selected-wells');assert.equal(wrongWell.diagnostics.counts.selectedWellNodes,0);assert.ok(wrongWell.diagnostics.counts.authorizedProjectNodes>0);assert.deepEqual(wrongWell.diagnostics.availableWells.map(w=>w.id),['w1','w2']);assert.match(wrongWell.summary,/JH-01/);
+  const wrongLayer=retrieve(db,admin,{...q,layer:'不存在的层位'});assert.equal(wrongLayer.diagnostics.code,'conditions-no-match');assert.deepEqual(wrongLayer.diagnostics.availableLayers,['长 8₁']);assert.ok(wrongLayer.diagnostics.availableObjectTypes.includes('stratum'));
+  const unselected=retrieve(db,admin,{...q,selectionNodeIds:[]});assert.equal(unselected.diagnostics.code,'no-selected-objects');
+  const fresh=makeDatabase(),empty=retrieve(fresh,fresh.users[0],{projectId:'p1'});assert.equal(empty.diagnostics.code,'no-authorized-knowledge');assert.match(empty.summary,/不等于知识已审核发布/);
+});
+
+test('可检索数量和无结果诊断只统计授权知识，受限井、资料和字段不泄露',()=>{
+  const {db,admin,q,b}=fixture();let coverage=gmRetrievalCoverage(db,admin,'p1');assert.equal(coverage.published.nodeCount,8);assert.equal(coverage.published.wells.find(w=>w.id==='w3').nodeCount,0);assert.ok(coverage.demo.nodeCount>0);
+  const expert=db.users[2];mutate(db,admin,'grants',{userId:expert.id,projectId:'p1',resourceType:'document',resourceId:b.assetId,actions:[],hiddenFields:[]});coverage=gmRetrievalCoverage(db,expert,'p1');assert.equal(coverage.published.nodeCount,4);assert.equal(coverage.published.wells.find(w=>w.id==='w2').nodeCount,0);assert.deepEqual(coverage.published.wells.find(w=>w.id==='w2').layers,[]);
+  const reader=db.users[3];coverage=gmRetrievalCoverage(db,reader,'p1');assert.equal(coverage.published.nodeCount,0);assert.deepEqual(coverage.published.wells.map(w=>w.id),['w1']);
+  const denied=retrieve(db,reader,{...q,wellIds:['w1']});assert.equal(denied.diagnostics.counts.authorizedProjectNodes,0);assert.deepEqual(denied.diagnostics.availableWells,[]);assert.deepEqual(denied.diagnostics.availableLayers,[]);
+});
+
+test('空结果界面显示具体原因，快捷选择可用井会显式清除筛选并保留数据范围',async()=>{
+  const f=fixture(),requests=[];let base={...f.q,wellIds:['w3'],layer:'不存在的层位'},selectedWell='';
+  const api=async(url,body)=>{requests.push({url,body});if(url.startsWith('/retrieval/status'))return {configured:false,canConfigure:true,coverage:gmRetrievalCoverage(f.db,f.admin,'p1')};return {...retrieve(f.db,f.admin,body),queryId:'diagnostic-query'};};
+  const source=(await fs.readFile(path.join(root,'src/retrieval.js'),'utf8')).replace(/^import .+;\r?\n/gm,'').replace(/^export /gm,'');
+  const context=vm.createContext({api,gmTypes,offlineMode:false,URLSearchParams,document:{querySelectorAll:()=>[]},getBase:()=>base,useWell:id=>{selectedWell=id;base={wellIds:[id],scenario:'strata',targetWellId:id,layer:''};return 'hybrid:strata';}});
+  vm.runInContext(source,context);vm.runInContext(`var ui=createRetrievalUI({getContext:()=>({projectId:'p1'}),getQuery:()=>getBase(),onUseWell:id=>useWell(id),repaint(){},toast(){},modal(){},go(){}});`,context);
+  await vm.runInContext('ui.load()',context);assert.match(vm.runInContext('ui.fields("hybrid:strata",{hybrid:true})',context),/JH-01（4）/);
+  await vm.runInContext('ui.search("hybrid:strata")',context);const html=vm.runInContext('ui.resultHtml("hybrid:strata")',context);assert.match(html,/为什么没有结果/);assert.match(html,/所选井 JH-03/);assert.match(html,/查询 JH-01（清空其他筛选）/);
+  vm.runInContext('ui.preferences("hybrid:strata").keyword="旧关键词";ui.preferences("hybrid:strata").objectType="log";',context);
+  await vm.runInContext('ui.click({target:{closest:()=>({dataset:{rt:"use-well",key:"hybrid:strata",id:"w1"}})}})',context);assert.equal(selectedWell,'w1');const last=requests.at(-1).body;assert.equal(last.dataset,'published');assert.equal(last.keyword,'');assert.deepEqual(Array.from(last.objectTypes),[]);assert.equal(last.layer,'');assert.deepEqual(Array.from(last.wellIds),['w1']);assert.match(vm.runInContext('ui.resultHtml("hybrid:strata")',context),/长 8₁ · 9 m/);
 });
 test('后端拒绝伪造、越界、不相符的引用及无依据关系结论',()=>{
   const {db,admin,q}=fixture(),r=retrieve(db,admin,q),output=validOutput(r);assert.ok(validateAnalysis(output,r).facts.length);
@@ -108,6 +136,7 @@ test('真实HTTP隔离服务验证后端配置、请求链、错误Key、超时�
     const modelOptions={transport,endpointValidator:async()=>({})};server=await createApp({root,dataFile,modelOptions});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base=`http://127.0.0.1:${server.address().port}`;
     let auth={};async function call(endpoint,body){const response=await fetch(base+'/api'+endpoint,{method:body===undefined?'GET':'POST',headers:{...auth,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});const data=await response.json();return {status:response.status,data,cookie:response.headers.get('set-cookie')?.split(';')[0]};}
     const login=await call('/auth/login',{account:'admin',password:'GeoDemo!2026'});auth={Cookie:login.cookie,'X-CSRF-Token':login.data.csrf};
+    const available=(await call('/retrieval/status?projectId=p1')).data;assert.equal(available.coverage.published.nodeCount,8);assert.equal(available.coverage.published.wells.find(w=>w.id==='w3').nodeCount,0);assert.equal(requests,0);
     let r=(await call('/retrieval/search',f.q)).data;assert.equal(requests,0);assert.equal(r.comparisons[0].difference,2);
     const analyze=()=>call('/retrieval/analyze',{queryId:r.queryId,question:f.q.question,confirmed:true});assert.equal((await analyze()).data.status,'failed');assert.equal(requests,0);
     const settings={address:'https://api.example.com/v1',apiKey:'test-key',model:'isolated-http-test'};const saved=(await call('/retrieval/model/save',settings)).data;assert.equal(saved.configured,true);assert.ok(!JSON.stringify(saved).includes('test-key'));assert.equal(saved.mask,'••••••••');
