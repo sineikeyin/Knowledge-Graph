@@ -41,13 +41,35 @@ export function kcEntities(task){
 export function kcRelations(task){
   const result=[],groups=new Map();
   for(const e of task.candidates.filter(c=>c.kind==='entity')){const key=`${e.evidence.versionId}:${e.evidence.row}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(e);}
-  // Only relations explicitly allowed by the pinned ontology and backed by the same record.
+  // Record-local relations retain their original provenance and direction.
   const supported=new Set(['belongs','intersects','has_lithology','issued_for','applies']);
+  const add=(type,subject,object)=>result.push({id:`${task.id}:R:${result.length+1}`,kind:'relation',typeId:type.id,typeName:type.name,name:`${subject.name} — ${type.name} — ${object.name}`,value:{subjectId:subject.id,objectId:object.id},confidence:0.9,evidence:{...subject.evidence,field:`${type.from}/${type.to}`,...(subject.evidence.versionId!==object.evidence.versionId||subject.evidence.row!==object.evidence.row?{relatedEvidence:[{...object.evidence}]}:{})},state:'pending',revision:1,history:[],errors:[]});
   for(const group of groups.values())for(const type of task.schema.relations.filter(r=>supported.has(r.id))){
     const subject=group.find(e=>e.typeId===type.from),object=group.find(e=>e.typeId===type.to);if(!subject||!object)continue;
-    result.push({id:`${task.id}:R:${result.length+1}`,kind:'relation',typeId:type.id,typeName:type.name,name:`${subject.name} — ${type.name} — ${object.name}`,value:{subjectId:subject.id,objectId:object.id},confidence:0.9,evidence:{...subject.evidence,field:`${type.from}/${type.to}`},state:'pending',revision:1,history:[],errors:[]});
+    add(type,subject,object);
+  }
+  // Measurement/trajectory points and instructions may be in different input files.
+  // Link only an unambiguous, explicitly matching interval in the pinned task.
+  for(const type of task.schema.relations.filter(r=>['measures','traces','targets'].includes(r.id)&&r.to==='interval')){
+    const expected={measures:'log',traces:'trajectory',targets:'instruction'}[type.id];if(type.from!==expected)continue;
+    for(const subject of task.candidates.filter(c=>c.kind==='entity'&&c.typeId===type.from)){
+      const matches=task.candidates.filter(c=>c.kind==='entity'&&c.typeId==='interval'&&kcIntervalMatches(type.id,subject,c));
+      if(matches.length===1)add(type,subject,matches[0]);
+    }
   }
   return result;
+}
+function kcIntervalMatches(relation,subject,object){
+  const a=subject.value,b=object.value,well=a.well||subject.evidence?.well;
+  if(!well||well!==b.well)return false;
+  if(relation==='targets'&&[object.id,b.id,b.code].filter(Boolean).includes(a.interval))return true;
+  const basis=key=>a[key]||subject.evidence?.[key];
+  if(!basis('depthType')||!basis('datum')||basis('depthType')!==b.depthType||basis('datum')!==b.datum)return false;
+  if(!Number.isFinite(b.top)||!Number.isFinite(b.bottom)||b.top>b.bottom)return false;
+  if(relation!=='targets')return Number.isFinite(a.depth)&&a.depth>=b.top&&a.depth<=b.bottom;
+  const label=String(a.interval||'').trim();
+  const range=label.match(/^(?:(\S+)\s+)?(\d+(?:\.\d+)?)\s*[–—-]\s*(\d+(?:\.\d+)?)\s*m?$/i);
+  return Boolean(range&&(!range[1]||range[1]===well)&&Number(range[2])===b.top&&Number(range[3])===b.bottom);
 }
 export function kcNormalize(task){
   for(const c of task.candidates.filter(c=>c.kind==='entity')){

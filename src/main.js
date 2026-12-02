@@ -876,7 +876,7 @@ async function handleAuthAction(event){const control=event.target.closest('[data
 }
 window.addEventListener('session-expired',()=>clearSession('登录已失效或账号已停用，请重新登录。'));
 window.addEventListener('hashchange',async()=>{if(currentUser&&['graph','retrieval'].includes(route()))await retrievalUI.load();$('dialog')?.close();if(currentUser&&route()==='users')await usersUI.load();if(currentUser&&route()==='construction')await constructionUI.load();if(currentUser&&permitted('graph')&&['graph','retrieval'].includes(route()))await graphUI.load();render();});
-window.addEventListener('focus',async()=>{if(!currentUser)return;try{await refreshWorkspace();if(['graph','retrieval'].includes(route()))await retrievalUI.load();if(permitted('graph')&&['graph','retrieval'].includes(route()))await graphUI.load();}catch(error){if(error.status!==401)toast(error.message);}});
+window.addEventListener('focus',async()=>{if(!currentUser)return;try{await refreshWorkspace();if(route()==='reasoning'&&state.reasoningView==='regression')await loadRegression();if(['graph','retrieval'].includes(route()))await retrievalUI.load();if(permitted('graph')&&['graph','retrieval'].includes(route()))await graphUI.load();}catch(error){if(error.status!==401)toast(error.message);}});
 async function start(){render();try{await refreshWorkspace();if(['graph','retrieval'].includes(route()))await retrievalUI.load();if(route()==='users')await usersUI.load();authLoading=false;render();}catch(error){if(error.status===401)clearSession();else {authLoading=false;clearSession('无法连接服务，请确认本机服务已启动后刷新。');}}}
 start();
 

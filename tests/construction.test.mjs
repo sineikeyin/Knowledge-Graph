@@ -57,6 +57,18 @@ test('05 任务绑定固定资料、本体与抽取配置，分七阶段产生�
   const rock=task.candidates.find(c=>c.typeId==='lithology');assert.equal(rock.value.name,'砂岩');assert.equal(rock.normalization.before.name,'sandstone');assert.match(rock.evidence.raw,/sandstone/);assert.equal(rock.evidence.line,2);assert.equal(rock.evidence.versionId,f.input.versionId);assert.ok(rock.evidence.span);assert.deepEqual(task.sources,pinned);assert.equal(f.db.construction.publications.length,0);
   const other=f.run(f.create(f.engineer,{config:{extractRelations:false,normalizeTerms:false}}).id);assert.ok(!other.candidates.some(c=>c.kind==='relation'));assert.equal(other.candidates.find(c=>c.typeId==='lithology').value.name,'sandstone');
 });
+
+test('测井与轨迹在真实七阶段任务中关联分层井段，审核发布后关系及跨资料证据保留',()=>{
+  const f=fixture();
+  const log=f.add({objectType:'log',name:'井段测井.csv',text:'井名,井深,曲线名,曲线值,曲线单位,深度单位,深度类型,参考基准\nJH-01,104,GR,82,API,m,MD,KB\n'});
+  const trajectory=f.add({objectType:'trajectory',name:'井段轨迹.csv',text:'井名,井深,井斜角,方位角,深度单位,深度类型,参考基准\nJH-01,104,90,270,m,MD,KB\n'});
+  const created=f.create(f.engineer,{handoffIds:[f.input.handoff.id,log.handoff.id,trajectory.handoff.id]});
+  const task=f.run(created.id),relations=task.candidates.filter(c=>['measures','traces'].includes(c.typeId));
+  assert.deepEqual(relations.map(c=>c.typeId),['measures','traces']);
+  assert.ok(relations.every(c=>c.errors.length===0&&c.evidence.relatedEvidence[0].versionId===f.input.versionId));
+  const publication=f.change('publish',f.acceptAll(task.id));assert.equal(publication.relationCount,5);
+  assert.deepEqual(kcGraph(f.db,f.admin,'p1').facts.filter(c=>['measures','traces'].includes(c.typeId)).map(c=>c.typeId),['measures','traces']);
+});
 test('05 默认任务名按井与资料类型生成，历史通用名称可辨认且自定义名称保留',()=>{
   const f=fixture(),first=f.create(f.engineer,{name:'地质资料知识抽取'}),second=f.create(f.engineer,{name:''});
   assert.equal(first.name,'JH-01 · 地层知识抽取');assert.equal(second.name,first.name);assert.notEqual(first.id,second.id);

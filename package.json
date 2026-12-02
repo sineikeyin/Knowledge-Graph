@@ -8,6 +8,7 @@
     "start": "node server.mjs",
     "dev": "node server.mjs",
     "preview:build": "node build-preview.mjs",
+    "desktop:build": "powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build.ps1",
     "demo:init": "node scripts/initialize-governance-demo.mjs",
     "samples:clean": "node scripts/clean-sample-labels.mjs",
     "test": "node tests/run.mjs"

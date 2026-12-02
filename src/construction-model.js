@@ -53,7 +53,7 @@ export function kcAdvance(db,user,taskId){
     if(stage.id==='parse'){if(!task.sources.every(s=>s.parsed.rows.length&&s.rows.length))fault('资料解析快照为空。');stage.summary=`${task.sources.length} 份固定资料 / ${task.sources.reduce((n,s)=>n+s.rows.length,0)} 条记录`;}
     if(stage.id==='sentence')stage.summary='按表格记录切分，保留源文件行号和单元格位置';
     if(stage.id==='ner'){task.candidates=kcEntities(task);if(!task.candidates.length)fault('固定本体与资料字段无匹配实体，请调整本体后新建任务。');stage.summary=`识别 ${task.candidates.length} 项实体候选`;}
-    if(stage.id==='relation'){task.candidates=task.candidates.filter(c=>c.kind==='entity').concat(task.config.extractRelations?kcRelations(task):[]);stage.summary=`${task.candidates.filter(c=>c.kind==='relation').length} 项同记录证据支持的关系`;}
+    if(stage.id==='relation'){task.candidates=task.candidates.filter(c=>c.kind==='entity').concat(task.config.extractRelations?kcRelations(task):[]);stage.summary=`${task.candidates.filter(c=>c.kind==='relation').length} 项同记录或同井同基准证据支持的关系`;}
     if(stage.id==='normalize'){if(task.config.normalizeTerms)kcNormalize(task);stage.summary=task.config.normalizeTerms?'按固定本体术语与治理后的单位归一':'已配置为保留治理后的术语，不额外替换';}
     if(stage.id==='quality'){task.candidates.forEach(c=>{c.errors=kcCheck(task,c);});stage.summary=`${task.candidates.filter(c=>c.errors.length).length} 项需修正，所有候选仍须人工校核`;}
     if(stage.id==='store'){task.extractionSnapshot=clone(task.candidates);task.status='review';stage.summary='候选已保存；审核和发布由独立操作完成';}

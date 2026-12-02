@@ -4,6 +4,8 @@
 
 ## 启动
 
+Windows 便携版：完整解压软件包后，双击 `启动知识图谱平台.exe`。包内附带 Node.js，自动启动本机服务并打开默认浏览器；关闭启动窗口即可退出。用户数据保存在 `%LOCALAPPDATA%\GeoKGPlatform`，更新程序时会保留。使用与构建说明见 [desktop/使用说明.txt](desktop/使用说明.txt)。开发者在 Windows 上执行 `npm run desktop:build` 可生成 `dist/GeoKGPlatform-0.11.0-win-x64` 及 ZIP 分发包。
+
 当前整合目录：`E:\Knowledge Graph Platform`。在此目录终端运行 `node .\server.mjs`，或运行 `npm start`。
 
 快速查看：双击项目根目录的 `首页预览.html`，进入独立的离线交互示例；不需要服务器，不能用于真实权限隔离。

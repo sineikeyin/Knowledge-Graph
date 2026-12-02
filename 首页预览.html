@@ -2741,13 +2741,35 @@ function kcEntities(task){
 function kcRelations(task){
   const result=[],groups=new Map();
   for(const e of task.candidates.filter(c=>c.kind==='entity')){const key=`${e.evidence.versionId}:${e.evidence.row}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(e);}
-  // Only relations explicitly allowed by the pinned ontology and backed by the same record.
+  // Record-local relations retain their original provenance and direction.
   const supported=new Set(['belongs','intersects','has_lithology','issued_for','applies']);
+  const add=(type,subject,object)=>result.push({id:`${task.id}:R:${result.length+1}`,kind:'relation',typeId:type.id,typeName:type.name,name:`${subject.name} — ${type.name} — ${object.name}`,value:{subjectId:subject.id,objectId:object.id},confidence:0.9,evidence:{...subject.evidence,field:`${type.from}/${type.to}`,...(subject.evidence.versionId!==object.evidence.versionId||subject.evidence.row!==object.evidence.row?{relatedEvidence:[{...object.evidence}]}:{})},state:'pending',revision:1,history:[],errors:[]});
   for(const group of groups.values())for(const type of task.schema.relations.filter(r=>supported.has(r.id))){
     const subject=group.find(e=>e.typeId===type.from),object=group.find(e=>e.typeId===type.to);if(!subject||!object)continue;
-    result.push({id:`${task.id}:R:${result.length+1}`,kind:'relation',typeId:type.id,typeName:type.name,name:`${subject.name} — ${type.name} — ${object.name}`,value:{subjectId:subject.id,objectId:object.id},confidence:0.9,evidence:{...subject.evidence,field:`${type.from}/${type.to}`},state:'pending',revision:1,history:[],errors:[]});
+    add(type,subject,object);
+  }
+  // Measurement/trajectory points and instructions may be in different input files.
+  // Link only an unambiguous, explicitly matching interval in the pinned task.
+  for(const type of task.schema.relations.filter(r=>['measures','traces','targets'].includes(r.id)&&r.to==='interval')){
+    const expected={measures:'log',traces:'trajectory',targets:'instruction'}[type.id];if(type.from!==expected)continue;
+    for(const subject of task.candidates.filter(c=>c.kind==='entity'&&c.typeId===type.from)){
+      const matches=task.candidates.filter(c=>c.kind==='entity'&&c.typeId==='interval'&&kcIntervalMatches(type.id,subject,c));
+      if(matches.length===1)add(type,subject,matches[0]);
+    }
   }
   return result;
+}
+function kcIntervalMatches(relation,subject,object){
+  const a=subject.value,b=object.value,well=a.well||subject.evidence?.well;
+  if(!well||well!==b.well)return false;
+  if(relation==='targets'&&[object.id,b.id,b.code].filter(Boolean).includes(a.interval))return true;
+  const basis=key=>a[key]||subject.evidence?.[key];
+  if(!basis('depthType')||!basis('datum')||basis('depthType')!==b.depthType||basis('datum')!==b.datum)return false;
+  if(!Number.isFinite(b.top)||!Number.isFinite(b.bottom)||b.top>b.bottom)return false;
+  if(relation!=='targets')return Number.isFinite(a.depth)&&a.depth>=b.top&&a.depth<=b.bottom;
+  const label=String(a.interval||'').trim();
+  const range=label.match(/^(?:(\S+)\s+)?(\d+(?:\.\d+)?)\s*[–—-]\s*(\d+(?:\.\d+)?)\s*m?$/i);
+  return Boolean(range&&(!range[1]||range[1]===well)&&Number(range[2])===b.top&&Number(range[3])===b.bottom);
 }
 function kcNormalize(task){
   for(const c of task.candidates.filter(c=>c.kind==='entity')){
@@ -3114,7 +3136,7 @@ function kcAdvance(db,user,taskId){
     if(stage.id==='parse'){if(!task.sources.every(s=>s.parsed.rows.length&&s.rows.length))fault('资料解析快照为空。');stage.summary=`${task.sources.length} 份固定资料 / ${task.sources.reduce((n,s)=>n+s.rows.length,0)} 条记录`;}
     if(stage.id==='sentence')stage.summary='按表格记录切分，保留源文件行号和单元格位置';
     if(stage.id==='ner'){task.candidates=kcEntities(task);if(!task.candidates.length)fault('固定本体与资料字段无匹配实体，请调整本体后新建任务。');stage.summary=`识别 ${task.candidates.length} 项实体候选`;}
-    if(stage.id==='relation'){task.candidates=task.candidates.filter(c=>c.kind==='entity').concat(task.config.extractRelations?kcRelations(task):[]);stage.summary=`${task.candidates.filter(c=>c.kind==='relation').length} 项同记录证据支持的关系`;}
+    if(stage.id==='relation'){task.candidates=task.candidates.filter(c=>c.kind==='entity').concat(task.config.extractRelations?kcRelations(task):[]);stage.summary=`${task.candidates.filter(c=>c.kind==='relation').length} 项同记录或同井同基准证据支持的关系`;}
     if(stage.id==='normalize'){if(task.config.normalizeTerms)kcNormalize(task);stage.summary=task.config.normalizeTerms?'按固定本体术语与治理后的单位归一':'已配置为保留治理后的术语，不额外替换';}
     if(stage.id==='quality'){task.candidates.forEach(c=>{c.errors=kcCheck(task,c);});stage.summary=`${task.candidates.filter(c=>c.errors.length).length} 项需修正，所有候选仍须人工校核`;}
     if(stage.id==='store'){task.extractionSnapshot=clone(task.candidates);task.status='review';stage.summary='候选已保存；审核和发布由独立操作完成';}
@@ -5026,7 +5048,7 @@ async function handleAuthAction(event){const control=event.target.closest('[data
 }
 window.addEventListener('session-expired',()=>clearSession('登录已失效或账号已停用，请重新登录。'));
 window.addEventListener('hashchange',async()=>{if(currentUser&&['graph','retrieval'].includes(route()))await retrievalUI.load();$('dialog')?.close();if(currentUser&&route()==='users')await usersUI.load();if(currentUser&&route()==='construction')await constructionUI.load();if(currentUser&&permitted('graph')&&['graph','retrieval'].includes(route()))await graphUI.load();render();});
-window.addEventListener('focus',async()=>{if(!currentUser)return;try{await refreshWorkspace();if(['graph','retrieval'].includes(route()))await retrievalUI.load();if(permitted('graph')&&['graph','retrieval'].includes(route()))await graphUI.load();}catch(error){if(error.status!==401)toast(error.message);}});
+window.addEventListener('focus',async()=>{if(!currentUser)return;try{await refreshWorkspace();if(route()==='reasoning'&&state.reasoningView==='regression')await loadRegression();if(['graph','retrieval'].includes(route()))await retrievalUI.load();if(permitted('graph')&&['graph','retrieval'].includes(route()))await graphUI.load();}catch(error){if(error.status!==401)toast(error.message);}});
 async function start(){render();try{await refreshWorkspace();if(['graph','retrieval'].includes(route()))await retrievalUI.load();if(route()==='users')await usersUI.load();authLoading=false;render();}catch(error){if(error.status===401)clearSession();else {authLoading=false;clearSession('无法连接服务，请确认本机服务已启动后刷新。');}}}
 start();
 
